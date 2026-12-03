@@ -1737,14 +1737,18 @@ fn svg_picture(p: rustgis_map::Picture) -> bool {
     rustgis_render::picture_marker_is_svg(p.base64())
 }
 
-/// Use the executor's line grammar; comments/invalid lines are not executable commands.
-/// `script_line` refuses a nested script, so a line reaches another script only through the steps a
-/// `task.new` or `task.addStep` line creates ([`created_task_steps_use`], which says what bounds it).
+/// Use the executor's line grammar; comments/invalid lines are not executable commands, and
+/// script_line refuses nested scripts, so this check cannot recurse through script.run.
 fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
+    script_lines_use(script, |id, params| command_uses(&uses, id, params))
+}
+
+/// Whether `check` holds for any command of `script`'s lines, as many as a script takes.
+fn script_lines_use(script: &str, check: impl Fn(&str, &Value) -> bool) -> bool {
     script
         .lines()
         .take(crate::cmd::workflows::MAX_SCRIPT_LINES)
-        .any(|line| crate::script_line(line).is_some_and(|parsed| parsed.is_ok_and(|(id, params)| command_uses(&uses, &id, &params))))
+        .any(|line| crate::script_line(line).is_some_and(|parsed| parsed.is_ok_and(|(id, params)| check(&id, &params))))
 }
 
 /// `uses` on a saved command and, for a command given a model's graph inline (`model.run`,
@@ -1754,10 +1758,14 @@ fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
 /// the option dropped. For the same reason, on the steps that `task.new` and `task.addStep` create
 /// ([`created_task_steps_use`], #3657).
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
+    own_command_uses(uses, id, params) || created_task_steps_use(id, params, uses)
+}
+
+/// [`command_uses`] without the task steps the command creates.
+fn own_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
     uses(id, params)
         || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
         || (id == "model.new" && inline_steps_uses(params, uses))
-        || created_task_steps_use(id, params, uses)
 }
 
 /// Whether a saved task's step is read for what it requires: not `task.new` or `task.addStep`, as a
@@ -1768,13 +1776,12 @@ fn read_as_task_step(command: &str) -> bool {
 
 /// The steps a command creates, read as it takes them: `task.new`'s `steps`, an array of at most
 /// `MAX_TASK_STEPS` (more is refused there, so needs nothing), and `task.addStep`'s own `command`
-/// and `params`. Each is read into as a saved step is, so a `model.run` with its graph and a
-/// `script.run` with its lines count. One naming a `task.*` command needs nothing, as a task doesn't
-/// run it.
+/// and `params`. A `model.run` with its graph and a `script.run` with its lines are read into. One
+/// naming a `task.*` command needs nothing, as a task doesn't run it.
 ///
-/// A script line can create a task whose step is a script, and so on: each level is a JSON string
-/// escaped inside another, which doubles its backslashes, so the depth grows only with the
-/// logarithm of the text's size, without a count carried through every check.
+/// One level only: the steps that a created step's script creates in turn aren't followed. A script
+/// whose lines create a task whose step is a script can be nested as deep as a file cares to write
+/// (`\u` escapes keep it from growing), and every check would walk the whole nest.
 fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
     let steps = match id {
         "task.new" => params
@@ -1787,7 +1794,17 @@ fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value)
     };
     steps.iter().any(|step| {
         let command = step.get("command").and_then(Value::as_str).unwrap_or("");
-        !command.starts_with("task.") && command_uses(uses, command, step.get("params").unwrap_or(&Value::Null))
+        let params = step.get("params").unwrap_or(&Value::Null);
+        if command == "script.run" {
+            // Its lines are read here, not by the check's own `script.run` arm, which would follow
+            // what they create.
+            params
+                .get("script")
+                .and_then(Value::as_str)
+                .is_some_and(|script| script_lines_use(script, |id, params| own_command_uses(uses, id, params)))
+        } else {
+            !command.starts_with("task.") && own_command_uses(uses, command, params)
+        }
     })
 }
 
@@ -3115,17 +3132,24 @@ mod tests {
         }
     }
 
-    /// A task saved on its own asks the same of its script's lines, and scripts that create tasks
-    /// whose steps are scripts, as deep as their escaping allows, are read to the end.
+    /// A task saved on its own asks the same of its script's lines. The script a created step runs
+    /// is read too, but the steps its own lines create aren't: following them would walk a nest as
+    /// deep as a file cares to write (`\u` escapes keep it from growing), once for each capability.
     #[test]
-    fn task_steps_in_a_saved_task_and_nested_scripts_are_read() {
-        let mut step = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
-        for _ in 0..12 {
-            let script = format!("task.new {}", json!({"steps": [step]}));
-            step = json!({"title": "S", "command": "script.run", "params": {"script": script}});
-        }
-        let step: crate::project::TaskStep = serde_json::from_value(step).unwrap();
-        assert_eq!(task_capabilities(&[step]), ["label-weight"]);
+    fn task_steps_in_a_saved_task_follow_one_level_of_scripts() {
+        let escaped = |s: &str| format!("\"{}\"", s.replace('\\', "\\u005c").replace('"', "\\u0022"));
+        let nest = |levels: usize| {
+            let mut script = r#"labels.placement {"weight":9}"#.to_string();
+            for _ in 0..levels {
+                let script_text = escaped(&script);
+                script = format!(r#"task.new {{"steps":[{{"title":"S","command":"script.run","params":{{"script":{script_text}}}}}]}}"#);
+            }
+            serde_json::from_value::<crate::project::TaskStep>(json!({"title": "R", "command": "script.run", "params": {"script": script}}))
+                .unwrap()
+        };
+        assert_eq!(task_capabilities(&[nest(1)]), ["label-weight"]);
+        assert!(task_capabilities(&[nest(2)]).is_empty());
+        assert!(task_capabilities(&[nest(200)]).is_empty());
         // The task's own step that creates one never runs, in a saved task or an imported one.
         let weigh = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
         let create = json!({"title": "N", "command": "task.new", "params": {"steps": [weigh]}});
