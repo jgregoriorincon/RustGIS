@@ -1737,8 +1737,9 @@ fn svg_picture(p: rustgis_map::Picture) -> bool {
     rustgis_render::picture_marker_is_svg(p.base64())
 }
 
-/// Use the executor's line grammar; comments/invalid lines are not executable commands, and
-/// script_line refuses nested scripts, so this check cannot recurse through script.run.
+/// Use the executor's line grammar; comments/invalid lines are not executable commands.
+/// `script_line` refuses a nested script, so a line reaches another script only through the steps a
+/// `task.new` or `task.addStep` line creates ([`created_task_steps_use`], which says what bounds it).
 fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
     script
         .lines()
@@ -1759,20 +1760,21 @@ fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) 
         || created_task_steps_use(id, params, uses)
 }
 
-/// Whether a saved task's step is read for what it requires: not one that creates task steps, as a
-/// task's step doesn't run a task command, so what it would create never exists.
+/// Whether a saved task's step is read for what it requires: not `task.new` or `task.addStep`, as a
+/// task doesn't run a task command, so the steps it would create never exist.
 fn read_as_task_step(command: &str) -> bool {
     !matches!(command, "task.new" | "task.addStep")
 }
 
 /// The steps a command creates, read as it takes them: `task.new`'s `steps`, an array of at most
 /// `MAX_TASK_STEPS` (more is refused there, so needs nothing), and `task.addStep`'s own `command`
-/// and `params`. Each is read as a saved task's step is, so a `model.run` with its graph and a
-/// `script.run` with its lines are read into.
+/// and `params`. Each is read into as a saved step is, so a `model.run` with its graph and a
+/// `script.run` with its lines count. One naming a `task.*` command needs nothing, as a task doesn't
+/// run it.
 ///
 /// A script line can create a task whose step is a script, and so on: each level is a JSON string
-/// escaped inside another, which doubles its backslashes, so the size of the saved text bounds the
-/// depth (under 32 levels) without a count carried through every check.
+/// escaped inside another, which doubles its backslashes, so the depth grows only with the
+/// logarithm of the text's size, without a count carried through every check.
 fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
     let steps = match id {
         "task.new" => params
@@ -1785,7 +1787,7 @@ fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value)
     };
     steps.iter().any(|step| {
         let command = step.get("command").and_then(Value::as_str).unwrap_or("");
-        read_as_task_step(command) && command_uses(uses, command, step.get("params").unwrap_or(&Value::Null))
+        !command.starts_with("task.") && command_uses(uses, command, step.get("params").unwrap_or(&Value::Null))
     })
 }
 
@@ -3045,8 +3047,8 @@ mod tests {
         }
     }
 
-    /// The steps a saved `task.new` or `task.addStep` creates require what they would saved in a
-    /// task, wherever the command is saved (#3657). As a task's own step the command never runs,
+    /// The steps a saved `task.new` or `task.addStep` creates require what the same steps require
+    /// when a task holds them, wherever the command is saved (#3657). As a task's own step the command never runs,
     /// so there it requires nothing.
     #[test]
     fn task_steps_a_saved_command_creates_require_what_they_use() {
@@ -3067,8 +3069,12 @@ mod tests {
                 json!({"title": "E", "command": "share.exportTable", "params": {"path": "a.csv", "sort": "name"}}),
                 Some("table-export-order"),
             ),
-            // A task's step doesn't run a task command, so what that one would create isn't read.
+            // A task doesn't run a task command, so what one would create or import isn't read.
             (json!({"title": "N", "command": "task.new", "params": {"steps": [weigh(9)]}}), None),
+            (
+                json!({"title": "I", "command": "task.import", "params": {"text": json!({"name": "T", "steps": [weigh(9)]}).to_string()}}),
+                None,
+            ),
         ] {
             for (command, params) in [("task.new", json!({"steps": [step]})), ("task.addStep", step.clone())] {
                 let expected = expected.map(|name| json!([name]));
@@ -3101,8 +3107,9 @@ mod tests {
             ("task.addStep", json!({"title": "W", "params": {"weight": 9}}), None),
             ("task.editStep", json!({"step": 0, "command": "labels.placement", "params": {"weight": 9}}), None),
         ] {
-            // The notebook cell is cut at `MAX_SOURCE` on load: the script and history containers
-            // cover the long lists.
+            // The task's own step (container 0) never runs the command, and a notebook cell
+            // (container 2) is cut at `MAX_SOURCE` on load, which the long lists pass: the script
+            // and history containers cover them.
             let saved = saved_requires_of_inline(command, &params);
             assert_eq!([&saved[1], &saved[3]], [&expected, &expected], "{command} {params}");
         }
