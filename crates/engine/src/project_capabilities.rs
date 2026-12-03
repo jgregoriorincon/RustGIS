@@ -85,17 +85,21 @@ impl Project {
             false
         });
         merge_opened(&mut required, opened);
-        if self.tasks.iter().any(|task| task.steps.iter().any(|step| command_uses_table_export_order(&step.command, &step.params)))
+        let ordered = &command_uses_table_export_order;
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.steps.iter().any(|s| read_as_task_step(&s.command) && command_uses(ordered, &s.command, &s.params)))
             || self.gp_history.iter().any(|record| {
-                command_uses_table_export_order(&record.id, &record.params)
-                    || record.command.as_ref().is_some_and(|(id, params)| command_uses_table_export_order(id, params))
+                command_uses(ordered, &record.id, &record.params)
+                    || record.command.as_ref().is_some_and(|(id, params)| command_uses(ordered, id, params))
             })
             || self.notebooks.iter().any(|notebook| {
                 notebook.language().is_none()
                     && notebook
                         .cells
                         .iter()
-                        .any(|cell| cell.kind == crate::cmd::notebook::CellKind::Code && script_uses_table_export_order(&cell.source))
+                        .any(|cell| cell.kind == crate::cmd::notebook::CellKind::Code && script_uses(&cell.source, ordered))
             })
         {
             required.push("table-export-order");
@@ -123,7 +127,7 @@ impl Project {
     /// Apply the same capability predicate to every replayable project container.
     fn uses_commands(&self, uses: &impl Fn(&str, &Value) -> bool) -> bool {
         self.models.iter().any(|m| model_uses(&m.steps, m.graph.as_ref(), uses))
-            || self.tasks.iter().any(|t| t.steps.iter().any(|s| command_uses(uses, &s.command, &s.params)))
+            || self.tasks.iter().any(|t| t.steps.iter().any(|s| read_as_task_step(&s.command) && command_uses(uses, &s.command, &s.params)))
             || self.gp_history.iter().any(|h| {
                 command_uses(uses, if h.id.is_empty() { &h.tool } else { &h.id }, &h.params)
                     || h.command.as_ref().is_some_and(|(id, params)| command_uses(uses, id, params))
@@ -138,11 +142,12 @@ impl Project {
 /// What a task saved on its own needs: what a project saves for its tasks' steps (a `model.run`
 /// given its graph inline, and a script line, included), in the order its list has them.
 pub(crate) fn task_capabilities(steps: &[super::TaskStep]) -> Vec<&'static str> {
+    let steps: Vec<&super::TaskStep> = steps.iter().filter(|s| read_as_task_step(&s.command)).collect();
     let mut required: Vec<&'static str> = COMMAND_CAPABILITIES
         .iter()
         .filter_map(|&(name, uses)| steps.iter().any(|s| command_uses(&uses, &s.command, &s.params)).then_some(name))
         .collect();
-    if steps.iter().any(|s| command_uses_table_export_order(&s.command, &s.params)) {
+    if steps.iter().any(|s| command_uses(&command_uses_table_export_order, &s.command, &s.params)) {
         required.push("table-export-order");
     }
     let (opened, reads) = (RefCell::new(Vec::new()), OpenedReads::default());
@@ -257,7 +262,10 @@ fn opened_capabilities(kind: Opened, text: &str, depth: usize, reads: &OpenedRea
             .unwrap_or_default(),
         Opened::Task => crate::project::check_format(text, "task")
             .and_then(|()| serde_json::from_str::<super::Task>(text).map_err(|e| e.to_string()))
-            .map(|task| commands_capabilities(task.steps.into_iter().map(|step| (step.command, step.params)), depth, reads))
+            .map(|task| {
+                let steps = task.steps.into_iter().filter(|step| read_as_task_step(&step.command));
+                commands_capabilities(steps.map(|step| (step.command, step.params)), depth, reads)
+            })
             .unwrap_or_default(),
         Opened::Notebook => crate::cmd::notebook::parse(text, "Notebook")
             .ok()
@@ -318,7 +326,7 @@ fn commands_capabilities(commands: impl Iterator<Item = (String, Value)>, depth:
                 required.push(name);
             }
         }
-        if !required.contains(&"table-export-order") && command_uses_table_export_order(&id, &params) {
+        if !required.contains(&"table-export-order") && command_uses(&command_uses_table_export_order, &id, &params) {
             required.push("table-export-order");
         }
         command_uses(
@@ -1742,11 +1750,43 @@ fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
 /// `model.new`, `model.save`), on each of the graph's tool nodes as on a saved model's steps
 /// (#2758), and for `model.new` given its `steps` inline, on each step: that graph or those steps
 /// are in no saved model, so nothing else reads them, and an older reader would replay them with
-/// the option dropped.
+/// the option dropped. For the same reason, on the steps that `task.new` and `task.addStep` create
+/// ([`created_task_steps_use`], #3657).
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
     uses(id, params)
         || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
         || (id == "model.new" && inline_steps_uses(params, uses))
+        || created_task_steps_use(id, params, uses)
+}
+
+/// Whether a saved task's step is read for what it requires: not one that creates task steps, as a
+/// task's step doesn't run a task command, so what it would create never exists.
+fn read_as_task_step(command: &str) -> bool {
+    !matches!(command, "task.new" | "task.addStep")
+}
+
+/// The steps a command creates, read as it takes them: `task.new`'s `steps`, an array of at most
+/// `MAX_TASK_STEPS` (more is refused there, so needs nothing), and `task.addStep`'s own `command`
+/// and `params`. Each is read as a saved task's step is, so a `model.run` with its graph and a
+/// `script.run` with its lines are read into.
+///
+/// A script line can create a task whose step is a script, and so on: each level is a JSON string
+/// escaped inside another, which doubles its backslashes, so the size of the saved text bounds the
+/// depth (under 32 levels) without a count carried through every check.
+fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
+    let steps = match id {
+        "task.new" => params
+            .get("steps")
+            .and_then(Value::as_array)
+            .filter(|steps| steps.len() <= crate::cmd::items::MAX_TASK_STEPS)
+            .map_or(&[][..], Vec::as_slice),
+        "task.addStep" => std::slice::from_ref(params),
+        _ => return false,
+    };
+    steps.iter().any(|step| {
+        let command = step.get("command").and_then(Value::as_str).unwrap_or("");
+        read_as_task_step(command) && command_uses(uses, command, step.get("params").unwrap_or(&Value::Null))
+    })
 }
 
 /// A `model.new`'s inline `steps` read as it reads them: an array of `{tool, params}`, at most
@@ -2263,17 +2303,11 @@ fn group_file_requires(layers: &[Layer]) -> Vec<&'static str> {
 fn command_uses_table_export_order(id: &str, params: &serde_json::Value) -> bool {
     match id {
         "share.exportTable" => ["sort", "limit"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null())),
-        "script.run" => params.get("script").and_then(serde_json::Value::as_str).is_some_and(script_uses_table_export_order),
+        "script.run" => {
+            params.get("script").and_then(serde_json::Value::as_str).is_some_and(|s| script_uses(s, command_uses_table_export_order))
+        }
         _ => false,
     }
-}
-
-/// Use the executor's bounded line grammar; nested script.run is refused by script_line,
-/// so inspecting script commands cannot recurse through scripts.
-fn script_uses_table_export_order(script: &str) -> bool {
-    script.lines().take(crate::cmd::workflows::MAX_SCRIPT_LINES).any(|line| {
-        crate::script_line(line).is_some_and(|parsed| parsed.is_ok_and(|(id, params)| command_uses_table_export_order(&id, &params)))
-    })
 }
 
 #[cfg(test)]
@@ -3009,6 +3043,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The steps a saved `task.new` or `task.addStep` creates require what they would saved in a
+    /// task, wherever the command is saved (#3657). As a task's own step the command never runs,
+    /// so there it requires nothing.
+    #[test]
+    fn task_steps_a_saved_command_creates_require_what_they_use() {
+        let fixture =
+            Project::from_json(include_str!("../../../schema/fixtures/layout_extent_indicators.rgis")).unwrap().saved_text(None).unwrap().0;
+        let weigh = |weight: u64| json!({"title": "W", "command": "labels.placement", "params": {"weight": weight}});
+        let line = format!("labels.placement {}", json!({"weight": 9}));
+        for (step, expected) in [
+            (weigh(9), Some("label-weight")),
+            (weigh(u64::from(rustgis_map::symbology::DEFAULT_LABEL_WEIGHT)), None),
+            (json!({"title": "O", "command": "project.openText", "params": {"text": fixture}}), Some("layout-extent-indicators")),
+            (
+                json!({"title": "G", "command": "model.run", "params": graph_of_one_tool("a5Grid", json!({"system": "H3"}))}),
+                Some("dggs-system"),
+            ),
+            (json!({"title": "S", "command": "script.run", "params": {"script": line}}), Some("label-weight")),
+            (
+                json!({"title": "E", "command": "share.exportTable", "params": {"path": "a.csv", "sort": "name"}}),
+                Some("table-export-order"),
+            ),
+            // A task's step doesn't run a task command, so what that one would create isn't read.
+            (json!({"title": "N", "command": "task.new", "params": {"steps": [weigh(9)]}}), None),
+        ] {
+            for (command, params) in [("task.new", json!({"steps": [step]})), ("task.addStep", step.clone())] {
+                let expected = expected.map(|name| json!([name]));
+                let saved = saved_requires_of_inline(command, &params);
+                assert_eq!(saved, [None, expected.clone(), expected.clone(), expected], "{command} {params}");
+            }
+        }
+    }
+
+    /// `task.new`'s `steps` are read as far as the command takes them; what it can't take as steps,
+    /// and `task.editStep`, which changes only a step's words, require nothing.
+    #[test]
+    fn task_steps_are_read_as_task_new_takes_them() {
+        let weigh = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
+        let plain = json!({"title": "P", "command": "map.zoomIn"});
+        let steps_with = |count: usize, at: usize| {
+            let mut steps = vec![plain.clone(); count];
+            steps[at] = weigh.clone();
+            json!({"steps": steps})
+        };
+        let most = crate::cmd::items::MAX_TASK_STEPS;
+        let needs = Some(json!(["label-weight"]));
+        for (command, params, expected) in [
+            ("task.new", steps_with(most, 0), needs.clone()),
+            ("task.new", steps_with(most, most - 1), needs.clone()),
+            ("task.new", steps_with(most + 1, 0), None),
+            ("task.new", json!({"steps": []}), None),
+            ("task.new", json!({"steps": "labels.placement"}), None),
+            ("task.new", json!({"steps": [null, 7, {"params": {"weight": 9}}]}), None),
+            ("task.addStep", json!({"title": "W", "params": {"weight": 9}}), None),
+            ("task.editStep", json!({"step": 0, "command": "labels.placement", "params": {"weight": 9}}), None),
+        ] {
+            // The notebook cell is cut at `MAX_SOURCE` on load: the script and history containers
+            // cover the long lists.
+            let saved = saved_requires_of_inline(command, &params);
+            assert_eq!([&saved[1], &saved[3]], [&expected, &expected], "{command} {params}");
+        }
+    }
+
+    /// A task saved on its own asks the same of its script's lines, and scripts that create tasks
+    /// whose steps are scripts, as deep as their escaping allows, are read to the end.
+    #[test]
+    fn task_steps_in_a_saved_task_and_nested_scripts_are_read() {
+        let mut step = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
+        for _ in 0..12 {
+            let script = format!("task.new {}", json!({"steps": [step]}));
+            step = json!({"title": "S", "command": "script.run", "params": {"script": script}});
+        }
+        let step: crate::project::TaskStep = serde_json::from_value(step).unwrap();
+        assert_eq!(task_capabilities(&[step]), ["label-weight"]);
+        // The task's own step that creates one never runs, in a saved task or an imported one.
+        let weigh = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
+        let create = json!({"title": "N", "command": "task.new", "params": {"steps": [weigh]}});
+        assert!(task_capabilities(&[serde_json::from_value(create.clone()).unwrap()]).is_empty());
+        let file = json!({"name": "T", "steps": [create]}).to_string();
+        assert!(!requires("label-weight", "task.import", json!({"text": file})));
     }
 
     /// A node of an inline graph is checked as a step of a saved model is, by every capability: one
