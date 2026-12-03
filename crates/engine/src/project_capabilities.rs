@@ -1775,35 +1775,40 @@ fn read_as_task_step(command: &str) -> bool {
     !matches!(command, "task.new" | "task.addStep")
 }
 
-/// The steps a command creates: `task.new`'s `steps`, an array of at most `MAX_TASK_STEPS` (more is
-/// refused there, so needs nothing), and `task.addStep`'s own `command` and `params`. They are read
-/// leniently: a step the command would refuse for another reason, such as a missing `title`, may
-/// require more than needed. A `model.run` with its graph and a `script.run` with its lines are read
-/// into. One naming a `task.*` command needs nothing, as a task doesn't run it.
-///
-/// One level only: the steps that a created step's script creates in turn aren't followed. A script
-/// whose lines create a task whose step is a script can be nested as deep as a file cares to write
-/// (`\u` escapes keep it from growing), and every check would walk the whole nest.
-fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
-    let steps = match id {
+/// The task steps command `id` creates, as it takes them: `task.new`'s `steps`, an array of at most
+/// `MAX_TASK_STEPS` (more is refused there), and `task.addStep`'s own `params`.
+fn created_steps<'a>(id: &str, params: &'a Value) -> &'a [Value] {
+    match id {
         "task.new" => params
             .get("steps")
             .and_then(Value::as_array)
             .filter(|steps| steps.len() <= crate::cmd::items::MAX_TASK_STEPS)
             .map_or(&[][..], Vec::as_slice),
         "task.addStep" => std::slice::from_ref(params),
-        _ => return false,
-    };
-    steps.iter().any(|step| {
+        _ => &[],
+    }
+}
+
+/// What the steps a command creates use ([`created_steps`]), each its `command` and `params`. They
+/// are read leniently: a step the command would refuse for another reason, such as a missing `title`, may
+/// require more than needed. A `model.run` with its graph and a `script.run` with its lines are read
+/// into. One naming a `task.*` command needs nothing, as a task doesn't run it.
+///
+/// One level only: the steps that a created step's script creates in turn aren't read. A script
+/// whose lines create a task whose step is a script can be nested as deep as a file cares to write
+/// (`\u` escapes keep it from doubling at each level), and every check would walk the whole nest.
+/// Instead such a line holds for every check, so the project requires what any command can, as a
+/// step opening a document past its limits requires everything.
+fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
+    created_steps(id, params).iter().any(|step| {
         let command = step.get("command").and_then(Value::as_str).unwrap_or("");
         let params = step.get("params").unwrap_or(&Value::Null);
         if command == "script.run" {
             // Its lines are read here, not by the check's own `script.run` arm, which would follow
             // what they create.
-            params
-                .get("script")
-                .and_then(Value::as_str)
-                .is_some_and(|script| script_lines_use(script, |id, params| own_command_uses(uses, id, params)))
+            params.get("script").and_then(Value::as_str).is_some_and(|script| {
+                script_lines_use(script, |id, params| !created_steps(id, params).is_empty() || own_command_uses(uses, id, params))
+            })
         } else {
             !command.starts_with("task.") && own_command_uses(uses, command, params)
         }
@@ -3134,7 +3139,8 @@ mod tests {
 
     /// A task saved on its own asks the same of its script's lines. The script a created step runs
     /// is read too, but the steps its own lines create aren't: following them would walk a nest as
-    /// deep as a file cares to write (`\u` escapes keep it from growing), once for each capability.
+    /// deep as a file cares to write (`\u` escapes keep it from doubling at each level), once for
+    /// each capability. A line that creates them requires every command capability instead.
     #[test]
     fn task_steps_in_a_saved_task_follow_one_level_of_scripts() {
         let escaped = |s: &str| format!("\"{}\"", s.replace('\\', "\\u005c").replace('"', "\\u0022"));
@@ -3148,8 +3154,13 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(task_capabilities(&[nest(1)]), ["label-weight"]);
-        assert!(task_capabilities(&[nest(2)]).is_empty());
-        assert!(task_capabilities(&[nest(200)]).is_empty());
+        let every: Vec<&str> = COMMAND_CAPABILITIES.iter().map(|&(name, _)| name).chain(["table-export-order"]).collect();
+        assert_eq!(task_capabilities(&[nest(2)]), every);
+        assert_eq!(task_capabilities(&[nest(200)]), every);
+        // A task command at that depth that creates no step leaves nothing unread.
+        let none = format!("task.new {}", json!({"steps": [{"title": "S", "command": "script.run", "params": {"script": "task.new {}"}}]}));
+        let step = json!({"title": "R", "command": "script.run", "params": {"script": none}});
+        assert!(task_capabilities(&[serde_json::from_value(step).unwrap()]).is_empty());
         // The task's own step that creates one never runs, in a saved task or an imported one.
         let weigh = json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}});
         let create = json!({"title": "N", "command": "task.new", "params": {"steps": [weigh]}});
