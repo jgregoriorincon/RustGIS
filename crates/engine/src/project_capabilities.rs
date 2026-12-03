@@ -1769,15 +1769,17 @@ fn own_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Val
 }
 
 /// Whether a saved task's step is read for what it requires: not `task.new` or `task.addStep`, as a
-/// task doesn't run a task command, so the steps it would create never exist.
+/// task doesn't run a task command, so the steps it would create never exist. A saved `task.import`
+/// step doesn't run either, but still requires what its file does (#3476).
 fn read_as_task_step(command: &str) -> bool {
     !matches!(command, "task.new" | "task.addStep")
 }
 
-/// The steps a command creates, read as it takes them: `task.new`'s `steps`, an array of at most
-/// `MAX_TASK_STEPS` (more is refused there, so needs nothing), and `task.addStep`'s own `command`
-/// and `params`. A `model.run` with its graph and a `script.run` with its lines are read into. One
-/// naming a `task.*` command needs nothing, as a task doesn't run it.
+/// The steps a command creates: `task.new`'s `steps`, an array of at most `MAX_TASK_STEPS` (more is
+/// refused there, so needs nothing), and `task.addStep`'s own `command` and `params`. They are read
+/// leniently: a step the command would refuse for another reason, such as a missing `title`, may
+/// require more than needed. A `model.run` with its graph and a `script.run` with its lines are read
+/// into. One naming a `task.*` command needs nothing, as a task doesn't run it.
 ///
 /// One level only: the steps that a created step's script creates in turn aren't followed. A script
 /// whose lines create a task whose step is a script can be nested as deep as a file cares to write
