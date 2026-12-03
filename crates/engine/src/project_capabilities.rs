@@ -3124,11 +3124,9 @@ mod tests {
             ("task.addStep", json!({"title": "W", "params": {"weight": 9}}), None),
             ("task.editStep", json!({"step": 0, "command": "labels.placement", "params": {"weight": 9}}), None),
         ] {
-            // The task's own step (container 0) never runs the command, and a notebook cell
-            // (container 2) is cut at `MAX_SOURCE` on load, which the long lists pass: the script
-            // and history containers cover them.
+            // The task's own step (container 0) never runs the command.
             let saved = saved_requires_of_inline(command, &params);
-            assert_eq!([&saved[1], &saved[3]], [&expected, &expected], "{command} {params}");
+            assert_eq!(saved[1..], [expected.clone(), expected.clone(), expected], "{command} {params}");
         }
     }
 
