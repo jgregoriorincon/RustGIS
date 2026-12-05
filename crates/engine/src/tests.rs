@@ -214,6 +214,8 @@ mod layout_legend_levels;
 
 #[path = "tests/layout_legend_patch.rs"]
 mod layout_legend_patch;
+#[path = "tests/layout_legend_patch_shape.rs"]
+mod layout_legend_patch_shape;
 
 #[path = "tests/layout_legend_sizes.rs"]
 mod layout_legend_sizes;

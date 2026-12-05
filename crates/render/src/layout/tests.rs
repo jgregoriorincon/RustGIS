@@ -8,6 +8,7 @@ mod legend_font;
 mod legend_halo;
 mod legend_levels;
 mod legend_patch;
+mod legend_patch_shape;
 mod legend_row;
 mod scale_bar_labels;
 mod statistic_passes;
@@ -1118,6 +1119,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             sizes: Default::default(),
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -1182,6 +1184,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             sizes: Default::default(),
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -1304,6 +1307,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             sizes: Default::default(),
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -2656,6 +2660,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             sizes: Default::default(),
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -5632,6 +5637,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             columns: 1,
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -5704,6 +5710,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             columns: 1,
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -5775,6 +5782,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             columns: 1,
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+            patch_shape: Default::default(),
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -9253,7 +9261,8 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
     // A thin one stays within its row and keeps the plain swatch it always had.
     let thin = rustgis_map::Symbol { stroke_width: 1.0, ..wide };
     let row = (0.0, 0.0, LEGEND_SWATCH, LEGEND_ROW);
-    let b = swatch_ink(row, GeometryType::Polyline, (&thin, &[], &[]), ((LEGEND_SWATCH, LEGEND_PATCH_HEIGHT), 1.0)).unwrap();
+    let b = swatch_ink(row, GeometryType::Polyline, (&thin, &[], &[]), ((LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default()), 1.0))
+        .unwrap();
     assert!(b.top() >= 0.0 && b.bottom() <= LEGEND_ROW, "{b:?}");
     // A polygon's wide outline is cut at its row's top and bottom, plain or stacked, and on the
     // left at the legend's edge, where nothing lies before its column.
@@ -9286,7 +9295,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
                 (&outlined, &[], &[]),
                 1.0,
                 1e6,
-                (1.0, (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT), (lead, 6.0)),
+                (1.0, (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default()), (lead, 6.0)),
             )
         });
         let (_, left) = ink(&pm, (0, 0, 255));
@@ -9412,7 +9421,7 @@ fn a_plain_line_or_polygon_keeps_its_swatch() {
 #[test]
 fn a_line_swatch_is_as_thin_as_the_map_draws_it() {
     let cell = (0.0, 0.0, LEGEND_SWATCH, LEGEND_ROW);
-    let across = (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT);
+    let across = (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default());
     for (width, ppp, drawn) in [(0.0, 1.0, 0.5), (0.3, 1.0, 0.5), (0.75, 1.0, 0.75), (2.0, 1.0, 2.0), (0.3, 2.0, 0.6), (f32::NAN, 1.0, 0.5)]
     {
         let s = rustgis_map::Symbol { stroke_width: width, ..rustgis_map::Symbol::default_for(GeometryType::Polyline, 0) };
