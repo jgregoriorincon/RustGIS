@@ -257,6 +257,9 @@ pub struct SourceLayer {
     /// Last installed window examined by the session's display diagnostics.
     #[serde(skip)]
     display_read_said: u64,
+    /// The last window a copy of this layer read that [`SourceLayer::take_noted`] gave as news.
+    #[serde(skip)]
+    noted_window: Option<WindowKey>,
     /// Counts computed on the read worker, including unavailable rows removed by its query.
     #[serde(skip)]
     pub(crate) area_counts: AmbiguousAreas,
@@ -857,6 +860,14 @@ impl Tally {
         }
     }
 
+    /// Adds the counts of `other`, a window of both counted once.
+    fn take_in(&mut self, other: Tally) {
+        for (window, counts) in other.windows {
+            self.saw(window, &counts);
+        }
+        rustgis_data::source::add_unread_dates(&mut self.rest, &other.rest);
+    }
+
     /// Nothing is pending.
     fn is_empty(&self) -> bool {
         self.windows.is_empty() && self.rest.iter().all(|n| *n == 0)
@@ -945,6 +956,7 @@ impl SourceLayer {
             limit: _,
             reads: _,
             display_read_said: _,
+            noted_window: _,
             area_counts: _,
             area_features: _,
             gdal: _,
@@ -2083,8 +2095,61 @@ impl SourceLayer {
         handles && openings && self.path == other.path && self.table == other.table
     }
 
+    /// Takes what reads on `copy` (a copy of this layer's source, drawn elsewhere) noted, for this
+    /// one to say under its own marks of what is already said: dates and text its reads couldn't
+    /// give, their other notes and a failure. One this layer hadn't opened yet takes the copy's
+    /// opening; nothing is taken from a copy of another opening. A read that worked on the copy
+    /// clears a failure kept here. Whether the copy holds a window that neither this layer nor an
+    /// earlier copy of it showed, whose features are still to be looked at.
+    pub fn take_noted(&mut self, copy: &mut SourceLayer) -> bool {
+        let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
+        if unopened && self.path == copy.path && self.table == copy.table {
+            self.handle.clone_from(&copy.handle);
+            self.conversion_info.clone_from(&copy.conversion_info);
+        }
+        if !self.same_opening(copy) {
+            return false;
+        }
+        let (unread, rounded) = (std::mem::take(&mut copy.unread_dates), std::mem::take(&mut copy.rounded_dates));
+        if !self.unread_dates_said {
+            self.unread_dates.take_in(unread);
+        }
+        if !self.rounded_dates_said {
+            self.rounded_dates.take_in(rounded);
+        }
+        let null_text = std::mem::take(&mut copy.null_text);
+        if !self.null_text_said {
+            self.null_text.take_in(null_text);
+        }
+        let not_utf8 = std::mem::take(&mut copy.not_utf8);
+        if !self.not_utf8_said && !not_utf8.is_empty() {
+            // As [`SourceLayer::saw_not_utf8`]: counts of another encoding aren't added up.
+            if self.not_utf8_in != copy.not_utf8_in {
+                self.not_utf8 = Tally::default();
+                self.not_utf8_in = copy.not_utf8_in;
+            }
+            self.not_utf8.take_in(not_utf8);
+        }
+        self.saw_read_notes(&copy.take_read_notes());
+        // Once for each failure of the copy, which may be drawn again.
+        if let Some(error) = copy.error_unsaid() {
+            self.error = Some(error);
+        }
+        if !copy.take_display_window() {
+            return false;
+        }
+        if copy.error.is_none() && self.error.is_some() {
+            self.clear_error();
+        }
+        let read = copy.window.as_ref().map(WindowKey::from);
+        let news = read != self.window.as_ref().map(WindowKey::from) && read != self.noted_window;
+        self.noted_window = read;
+        news
+    }
+
     /// Forgets the window, so the next view reads again (after the source changes).
     pub fn reset(&mut self) {
+        self.noted_window = None;
         self.render_lod = Default::default();
         self.render_view = Default::default();
         self.render_drawn = Default::default();
@@ -2496,6 +2561,7 @@ impl SourceLayer {
             limit: _,
             reads: _,
             display_read_said: _,
+            noted_window: _,
             area_counts: _,
             area_features: _,
             conversion_info: _,
