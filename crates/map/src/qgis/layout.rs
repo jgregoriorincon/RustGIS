@@ -1064,8 +1064,8 @@ fn label_item(
         *wrap = true;
     }
     // Its margins inside its box, on both sides; its background and frame fill the whole box:
-    // a rectangle under it, or, turned, its own background (a rectangle doesn't turn), reaching
-    // the smaller margin past it.
+    // a rectangle under it, or, turned, its own background (one element that turns with it),
+    // reaching the smaller margin past it.
     let (mx, my) = (num(item, "marginX").unwrap_or(0.0).max(0.0), num(item, "marginY").unwrap_or(0.0).max(0.0));
     let (mx, my) = (mx.min(place.w / 2.0), my.min(place.h / 2.0));
     let name = name_or(id, "Text");

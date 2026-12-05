@@ -660,13 +660,13 @@ fn turned_items_keep_their_turn() {
 fn what_doesnt_turn_comes_in_upright() {
     let triangle = r#"<LayoutItem type="65643" shapeType="2" position="10,150,mm" size="30,20,mm" itemRotation="30"/>"#;
     let inside = r#"<LayoutItem type="65640" file="a.png" pictureRotation="20" position="90,150,mm" size="30,20,mm"/>"#;
-    let qgs =
-        layout(PAGE, &format!("{}{triangle}{inside}", map("{m}", 10.0, 0, r#"<x/>"#).replace("zValue", r#"itemRotation="30" zValue"#)));
+    let frame = r#"<LayoutItem type="65639" uuid="{m}" position="10,10,mm" size="150,100,mm" itemRotation="30"><Extent xmin="2696300" ymin="1261200" xmax="2698000" ymax="1262475"/></LayoutItem>"#;
+    let qgs = layout(PAGE, &format!("{frame}{triangle}{inside}"));
     let mut report = Report::default();
     let p = read(&qgs, &mut report);
     let l = &p.layouts[0].layout;
     assert!(l.elements.iter().all(|e| e.rotation() == 0.0), "{:?}", l.elements);
-    assert!(l.elements.iter().filter(|e| matches!(e.kind, ElementKind::Line { .. })).count() == 3);
+    assert_eq!(l.elements.iter().filter(|e| matches!(e.kind, ElementKind::Line { .. })).count(), 3);
     assert!(said(&report, "turned maps, drawn upright (1)"), "{:?}", report.notes);
     let notes = &p.layouts[0].pictures[0].notes;
     assert!(notes.contains(&"pictures whose image is turned inside their box, drawn upright"), "{notes:?}");

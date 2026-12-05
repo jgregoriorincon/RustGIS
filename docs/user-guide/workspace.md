@@ -436,7 +436,8 @@ function or variable it lacks, or a field the layer hasn't, is noted and left ou
 The project's print layouts come in as [layouts](layouts.md) of the project, each page a layout of
 its own (a second page as `Plan (page 2)`), named as QGIS names them (numbered when the project has
 a layout of that name). Their items are placed where QGIS draws them, from any of QGIS's units, in
-QGIS's drawing order, each turned as QGIS turns it (a map frame doesn't turn): map items as map frames showing the map the import makes, at the extent and
+QGIS's drawing order, each turned as QGIS turns it (a map frame doesn't turn): map items as map
+frames showing the map the import makes, at the extent and
 turn each shows; labels as text, with their font, size, colour, alignment, margins and turn, and
 `[% … %]` expressions as the tokens that print the same (`@layout_page` as `{page}`, the layout's
 name as written, the project's title as `{map}`, the map's name, or as written on a page without a
