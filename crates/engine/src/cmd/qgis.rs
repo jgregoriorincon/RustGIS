@@ -3474,7 +3474,7 @@ mod tests {
     #[test]
     fn a_pictures_notes_are_said_only_when_it_comes_in() {
         let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");
-        let turned = "turned pictures, drawn upright";
+        let turned = "pictures whose image is turned inside their box, drawn upright";
         for (source, comes_in) in [(png.display().to_string(), true), ("/home/someone/no/such/x.png".to_string(), false)] {
             let mut layout = rustgis_map::layout::Layout::new("P".to_string(), 210.0, 297.0);
             let element = layout.add(

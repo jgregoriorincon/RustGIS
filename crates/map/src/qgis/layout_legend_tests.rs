@@ -572,3 +572,14 @@ fn a_hidden_layers_catch_all_shows_no_row() {
     assert!(matches!(legend_of(&p).unwrap().0.kind, ElementKind::Legend { hide_other: true, .. }));
     assert!(!said(&report, "all other values"), "{:?}", report.notes);
 }
+
+/// A turned legend comes in turned about the middle of the box it is given, with nothing said.
+#[test]
+fn a_turned_legend_keeps_its_turn() {
+    let turned = legend(r#"syncMode="AllProjectLayers" itemRotation="90""#, &styles(12.0, "0,0,0,255"));
+    let mut report = Report::default();
+    let p = read(&project(false, &turned), &mut report);
+    let (e, _) = legend_of(&p).unwrap();
+    assert!((e.rotation() - 90.0).abs() < 1e-9, "{}", e.rotation());
+    assert!(layout_notes(&report).is_empty(), "{:?}", report.notes);
+}

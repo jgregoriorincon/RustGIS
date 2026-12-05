@@ -101,8 +101,9 @@ pub struct LayoutPicture {
     pub element: u32,
     /// The image: a file resolved from the project's folder, or `base64:…`.
     pub source: String,
-    /// What it comes in as otherwise than QGIS draws it, as notes say it (`turned pictures, drawn
-    /// upright`): said by the engine once the picture comes in, as one that doesn't read is left out.
+    /// What it comes in as otherwise than QGIS draws it, as notes say it (`pictures whose
+    /// image is turned inside their box, drawn upright`): said by the engine once the picture
+    /// comes in, as one that doesn't read is left out.
     pub notes: Vec<&'static str>,
 }
 
@@ -834,6 +835,8 @@ fn read_item(
     // A hidden item, and one QGIS leaves out of its exports, is kept hidden.
     let locked = item.attribute("positionLock") == Some("true");
     for e in target.layout.elements.iter_mut().skip(first) {
+        // Turned as QGIS turns it; a map frame and a line don't turn.
+        e.set_rotation(place.turn);
         e.visible = shown && exported;
         e.locked = locked;
     }
@@ -1274,8 +1277,8 @@ fn picture_item(
         return;
     }
     let mut notes = Vec::new();
-    if place.turn.rem_euclid(360.0) != 0.0 || num(item, "pictureRotation").is_some_and(|r| r.rem_euclid(360.0) != 0.0) {
-        notes.push("turned pictures, drawn upright");
+    if num(item, "pictureRotation").is_some_and(|r| r.rem_euclid(360.0) != 0.0) {
+        notes.push("pictures whose image is turned inside their box, drawn upright");
     }
     // Resize modes: zoom 0 and zoom-and-resize-frame 3 fit it keeping its aspect, as RustGIS
     // draws a picture; stretch 1, clip 2 and frame-to-image-size 4 don't.
@@ -1334,8 +1337,6 @@ fn shape_item(item: Node, place: &Placed, id: Option<String>, fade: impl Fn(Rgba
     let (fill, outline, width, dash) = fill_of(item, &fade, &mut tally.notes);
     let (x, y, w, h) = (place.x, place.y, place.w, place.h);
     let shape = item.attribute("shapeType").unwrap_or("1");
-    // A triangle's edges turn with it; a rectangle or an ellipse is drawn upright.
-    tally.turned_items += usize::from(shape != "2" && place.turn.rem_euclid(360.0) != 0.0);
     match shape {
         "0" => {
             target.layout.add(name_or(id, "Ellipse"), (x, y, w, h), ElementKind::Ellipse { fill, outline, width, dash });
@@ -1667,7 +1668,7 @@ impl Tally {
             (self.bar_text_sizes, "scale bars' text sizes outside 4 to 100 pt, drawn at the nearest"),
             (self.map_backgrounds, "map items' background colours, drawn as the map's own"),
             (self.locked_layers, "map items showing a set of layers or a map theme of their own, showing the map's layers"),
-            (self.turned_items, "turned maps, shapes, scale bars, north arrows and attribute tables, drawn upright"),
+            (self.turned_items, "turned maps, drawn upright"),
             (self.blended, "items' blending modes, drawn normally"),
             (self.translucent, "translucent maps, drawn opaque"),
             (self.data_defined, "items with settings set by expressions, drawn as set"),
