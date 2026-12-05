@@ -2095,15 +2095,33 @@ impl SourceLayer {
         handles && openings && self.path == other.path && self.table == other.table
     }
 
+    /// On a copy made to be drawn elsewhere: leaves to the layer it was copied from what that one
+    /// had still to say, so [`SourceLayer::take_noted`] gives back only what the copy's own reads
+    /// noted, and nothing the layer has said or got over since.
+    pub fn leave_unsaid(&mut self) {
+        self.unread_dates = Tally::default();
+        self.rounded_dates = Tally::default();
+        self.null_text = Tally::default();
+        self.not_utf8 = Tally::default();
+        self.read_notes.clear();
+        self.error_said.clone_from(&self.error);
+        self.display_read_said = self.reads;
+    }
+
     /// Takes what reads on `copy` (a copy of this layer's source, drawn elsewhere) noted, for this
     /// one to say under its own marks of what is already said: dates and text its reads couldn't
-    /// give, their other notes and a failure. One this layer hadn't opened yet takes the copy's
-    /// opening; nothing is taken from a copy of another opening. A read that worked on the copy
+    /// give, their other notes and a failure. One this layer hadn't opened yet, or whose open the
+    /// copy took first, takes the source the copy opened; nothing is taken from a copy of another
+    /// opening. A read that worked on the copy
     /// clears a failure kept here. Whether the copy holds a window that neither this layer nor an
     /// earlier copy of it showed, whose features are still to be looked at.
     pub fn take_noted(&mut self, copy: &mut SourceLayer) -> bool {
         let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
-        if unopened && self.path == copy.path && self.table == copy.table {
+        // An open both wait for lands in one slot, which the copy may have taken first.
+        let landed = self.opening.as_ref().filter(|_| self.handle.is_none()).and_then(|slot| slot.lock().ok()?.clone());
+        let shared = matches!((&landed, &copy.handle), (Some(Ok(a)), Some(b)) if Arc::ptr_eq(a, b));
+        if shared || (unopened && self.path == copy.path && self.table == copy.table) {
+            self.opening = None;
             self.handle.clone_from(&copy.handle);
             self.conversion_info.clone_from(&copy.conversion_info);
         }
@@ -2640,6 +2658,31 @@ impl SourceLayer {
 
 #[cfg(test)]
 mod tests {
+    /// A layer whose open is still to be taken from its slot takes what a copy that took it noted.
+    #[test]
+    fn a_layer_still_to_take_a_shared_open_takes_what_its_copy_noted() {
+        let mut ds = rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Point, Vec::new());
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), Vec::new());
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("rustgis-shared-open-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shp = dir.join("p.shp");
+        rustgis_data::io::write_path(&ds, &shp).unwrap();
+        let mut opened = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
+        opened.open().unwrap();
+        let handle = opened.handle.clone().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let slot = super::OpeningState::new();
+        let mut live = super::SourceLayer { opening: Some(slot.clone()), ..Default::default() };
+        let mut copy = live.clone();
+        *slot.lock().unwrap() = Some(Ok(handle.clone()));
+        (copy.opening, copy.handle) = (None, Some(handle));
+        copy.saw_read_notes(&["a note".into()]);
+        live.take_noted(&mut copy);
+        assert!(live.is_open() && !live.is_pending());
+        assert_eq!(live.take_read_notes().len(), 1);
+    }
+
     /// A failed window read followed by successful whole drawing cannot erase its numbering refusal.
     #[test]
     fn row_number_refusal_survives_a_failed_read_and_recovered_draw() {

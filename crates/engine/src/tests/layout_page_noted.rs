@@ -125,6 +125,24 @@ fn a_source_that_fails_on_a_copy_is_said_once() {
 }
 
 #[test]
+fn a_copy_gives_back_nothing_the_maps_layer_had_still_to_say_when_it_was_made() {
+    let dir = Dir::new("pending");
+    let shp = shapefile(&dir, false);
+    let mut s = streamed(&shp);
+    std::fs::remove_file(&shp).unwrap();
+    std::fs::remove_file(shp.with_extension("dbf")).unwrap();
+    read_at(&mut s.project.maps, 0.4);
+    // The failure isn't said yet when the copy is made, and the layer recovers before it lands.
+    let mut copy = s.page_maps();
+    shapefile(&dir, false);
+    read_at(&mut s.project.maps, 100.0);
+    let mark = s.notice_mark();
+    s.land_noted(&mut copy);
+    assert_eq!(s.project.maps[0].layers[0].source.as_ref().unwrap().error, None);
+    assert_eq!(said(&s, mark, "permits.shp"), 0);
+}
+
+#[test]
 fn nothing_is_taken_from_a_copy_of_a_source_opened_anew_since() {
     let dir = Dir::new("reopened");
     let mut s = streamed(&shapefile(&dir, true));

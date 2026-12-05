@@ -25,12 +25,16 @@ impl PageMaps {
 
 impl Session {
     /// A copy of the maps to draw a page on. Its streamed layers keep the window they hold and
-    /// read for themselves from then on ([`Map::detach_reads`]).
+    /// read for themselves from then on ([`Map::detach_reads`]); what they had still to say
+    /// stays with the session.
     pub fn page_maps(&self) -> PageMaps {
         let retained = self.undo_memory.readers().retain(crate::undo_memory::allocations(&self.project));
         let mut maps = self.project.maps.clone();
         for m in &mut maps {
             m.detach_reads();
+            for source in m.layers.iter_mut().filter_map(|l| l.source.as_mut()) {
+                source.leave_unsaid();
+            }
         }
         PageMaps { maps, _retained: retained }
     }
