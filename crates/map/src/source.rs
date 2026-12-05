@@ -264,6 +264,10 @@ pub struct SourceLayer {
     /// before then read rows that may have been written since.
     #[serde(skip)]
     forgotten: u64,
+    /// On a copy: the failure it shares with the layer it was copied from, as copied or as given
+    /// back since. Only that one is cleared by a read that works on the copy.
+    #[serde(skip)]
+    shared_error: Option<String>,
     /// Counts computed on the read worker, including unavailable rows removed by its query.
     #[serde(skip)]
     pub(crate) area_counts: AmbiguousAreas,
@@ -962,6 +966,7 @@ impl SourceLayer {
             display_read_said: _,
             noted_window: _,
             forgotten: _,
+            shared_error: _,
             area_counts: _,
             area_features: _,
             gdal: _,
@@ -2111,6 +2116,7 @@ impl SourceLayer {
         self.not_utf8 = Tally::default();
         self.read_notes.clear();
         self.error_said.clone_from(&self.error);
+        self.shared_error.clone_from(&self.error);
         self.display_read_said = self.reads;
     }
 
@@ -2168,16 +2174,19 @@ impl SourceLayer {
         // Once for each failure of the copy, which may be drawn again.
         if let Some(error) = copy.error_unsaid() {
             self.error = Some(error);
+            copy.shared_error.clone_from(&self.error);
         }
         if !copy.take_display_window() {
             return false;
         }
         match &copy.error {
-            None if self.error.is_some() => self.clear_error(),
+            // Not one the layer had after the copy was made: the copy's read says nothing of it.
+            None if self.error.is_some() && self.error == copy.shared_error => self.clear_error(),
             // A copy kept across redraws can fail as it did before, after this layer got over it.
             Some(error) if self.error.is_none() => {
                 self.error = Some(error.clone());
                 self.schema_refused = copy.schema_refused;
+                copy.shared_error.clone_from(&self.error);
             }
             _ => {}
         }
@@ -2603,6 +2612,7 @@ impl SourceLayer {
             display_read_said: _,
             noted_window: _,
             forgotten: _,
+            shared_error: _,
             area_counts: _,
             area_features: _,
             conversion_info: _,
@@ -2724,10 +2734,8 @@ mod tests {
             vec![rustgis_data::Field::new("name", rustgis_data::FieldType::Text)],
         );
         ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![rustgis_data::Value::Text("a".into())]);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("rustgis-copy-counts-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let shp = dir.join("t.shp");
+        let dir = Dir::new("copy-counts");
+        let shp = dir.0.join("t.shp");
         rustgis_data::io::write_path(&ds, &shp).unwrap();
         let mut live = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
         live.open().unwrap();
@@ -2743,8 +2751,25 @@ mod tests {
             other += usize::from(live.take_not_utf8().is_some());
             notes += live.take_read_notes().len();
         }
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((null, other, notes), (1, 1, 1));
+    }
+
+    /// A temporary directory of its own, removed when dropped.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("rustgis-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     /// A layer whose open is still to be taken from its slot takes what a copy that took it noted.
@@ -2752,15 +2777,12 @@ mod tests {
     fn a_layer_still_to_take_a_shared_open_takes_what_its_copy_noted() {
         let mut ds = rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Point, Vec::new());
         ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), Vec::new());
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("rustgis-shared-open-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let shp = dir.join("p.shp");
+        let dir = Dir::new("shared-open");
+        let shp = dir.0.join("p.shp");
         rustgis_data::io::write_path(&ds, &shp).unwrap();
         let mut opened = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
         opened.open().unwrap();
         let handle = opened.handle.clone().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         let slot = super::OpeningState::new();
         let mut live = super::SourceLayer { opening: Some(slot.clone()), ..Default::default() };
         let mut copy = live.clone();

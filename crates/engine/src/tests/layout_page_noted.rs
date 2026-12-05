@@ -167,6 +167,21 @@ fn a_kept_copy_that_fails_again_after_the_layer_recovered_is_said_again() {
 }
 
 #[test]
+fn a_copy_that_reads_well_leaves_a_failure_the_layer_had_after_it_was_made() {
+    let dir = Dir::new("later");
+    let shp = shapefile(&dir, false);
+    let mut s = streamed(&shp);
+    let mut copy = s.page_maps();
+    read_at(copy.maps_mut(), 100.0);
+    std::fs::remove_file(&shp).unwrap();
+    std::fs::remove_file(shp.with_extension("dbf")).unwrap();
+    read_at(&mut s.project.maps, 0.4);
+    s.notice_landed_rasters();
+    s.land_noted(&mut copy);
+    assert!(s.project.maps[0].layers[0].source.as_ref().unwrap().error.is_some());
+}
+
+#[test]
 fn nothing_is_taken_from_a_copy_read_before_the_file_was_written() {
     let dir = Dir::new("written");
     let mut s = streamed(&shapefile(&dir, true));
