@@ -134,8 +134,8 @@ pub(super) fn swatch_across(x: f32, w: f32, across: f32) -> (f32, f32) {
 }
 
 /// How wide and how tall a line or polygon swatch is, in pixels (#3559): its box's sides, a line's
-/// zigzag as wide and its bends within the same height, and the shape a polygon's takes of the box
-/// (#3835).
+/// zigzag as wide and its bends within the same height, and the shape a polygon swatch takes within
+/// that box (#3835).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PatchSize {
     pub(super) width: f32,
@@ -219,7 +219,7 @@ pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: Geome
     let Some((p, stroke)) = flat_swatch_outline(cell, gt, s, at) else { return };
     if gt != GeometryType::Polyline {
         // A rectangle is filled as it always was; another shape by its own path.
-        if at.0.shape == LegendPatchShape::Rectangle {
+        if at.0.shape.is_rectangle() {
             pm.fill_rect(p.bounds(), &paint(s.fill, 1.0), Transform::identity(), None);
         } else {
             pm.fill_path(&p, &paint(s.fill, 1.0), FillRule::Winding, Transform::identity(), None);

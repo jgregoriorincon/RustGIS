@@ -1758,6 +1758,7 @@ pub struct LegendAsked<'a> {
 }
 
 impl LegendAsked<'_> {
+    /// How its rows are measured: no shape of its patches, which changes no row's or column's size.
     fn look(&self) -> Look {
         Look { patch: Patch::new(self.patch.0, self.patch.1), face: legend_face(self.font.0, self.font.1), styles: self.styles }
     }
