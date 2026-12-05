@@ -158,9 +158,10 @@ pub(super) fn swatch_box((x, y, w, h): (f32, f32, f32, f32), (across, tall, shap
     Rect::from_xywh(x, y + (h - tall) / 2.0, w, tall)
 }
 
-/// The points around a polygon swatch's shape, `across` pixels in the box, in pixels, clockwise
-/// from its top left, the first not repeated: what both the flat and the stacked swatch fill and
-/// outline (#3835).
+/// The points around a polygon swatch's shape, `across` pixels in the box, in pixels, clockwise:
+/// a rectangle's corners from its top left; another shape's corner arcs from the left end of the
+/// top left one, where a circle's arcs share their ends. What both the flat and the stacked swatch
+/// fill and outline (#3835).
 fn swatch_corners(cell: (f32, f32, f32, f32), across: PatchSize) -> Option<Vec<(f32, f32)>> {
     /// The straight pieces a quarter turn is drawn in.
     const PIECES: u8 = 32;
