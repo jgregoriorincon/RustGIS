@@ -221,8 +221,7 @@ fn a_surround_without_its_map_on_its_page_is_left_out() {
 }
 
 /// A north arrow's own settings are said as a north arrow's, not given to a picture: a hidden,
-/// translucent one is kept hidden and drawn faded; a turned scale bar and arrow are said upright,
-/// and a turned numeric scale turns.
+/// translucent one is kept hidden and drawn faded; a turned arrow and numeric scale turn.
 #[test]
 fn a_north_arrows_settings_are_its_own() {
     let arrow = r#"<LayoutItem type="65640" file="a.svg" mapUuid="{m}" northMode="0" opacity="0.5" visibility="0" itemRotation="15" position="170,70,mm" size="20,20,mm"/>"#;

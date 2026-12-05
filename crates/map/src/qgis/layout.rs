@@ -3,7 +3,7 @@
 //! its labels text, its pictures pictures (read by the engine, from the file each names), its
 //! rectangles and ellipses those shapes, and its lines and polygons straight lines along their
 //! edges. Items are drawn in QGIS's order (its `zValue`), placed where QGIS draws them on their
-//! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
+//! page in millimetres, each but a map frame turned about its centre as QGIS turns it. Its scale bars,
 //! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame, and
 //! a map item's first grid becomes its frame's ([`grid`]) (piece 12b). An attribute table's first
 //! frame becomes a table of its layer ([`table`], piece 12c), and its atlas a map series of the
