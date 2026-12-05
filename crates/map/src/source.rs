@@ -260,6 +260,10 @@ pub struct SourceLayer {
     /// The last window a copy of this layer read that [`SourceLayer::take_noted`] gave as news.
     #[serde(skip)]
     noted_window: Option<WindowKey>,
+    /// How often the read notes were forgotten ([`SourceLayer::forget_read_notes`]): a copy made
+    /// before then read rows that may have been written since.
+    #[serde(skip)]
+    forgotten: u64,
     /// Counts computed on the read worker, including unavailable rows removed by its query.
     #[serde(skip)]
     pub(crate) area_counts: AmbiguousAreas,
@@ -957,6 +961,7 @@ impl SourceLayer {
             reads: _,
             display_read_said: _,
             noted_window: _,
+            forgotten: _,
             area_counts: _,
             area_features: _,
             gdal: _,
@@ -1091,6 +1096,7 @@ impl SourceLayer {
     /// Forgets which read notes were said, so the next view read says them again: the source was
     /// opened anew or its file written.
     pub fn forget_read_notes(&mut self) {
+        self.forgotten = self.forgotten.wrapping_add(1);
         self.read_notes.clear();
         self.read_note_kinds.clear();
     }
@@ -2111,19 +2117,29 @@ impl SourceLayer {
     /// Takes what reads on `copy` (a copy of this layer's source, drawn elsewhere) noted, for this
     /// one to say under its own marks of what is already said: dates and text its reads couldn't
     /// give, their other notes and a failure. One this layer hadn't opened yet, or whose open the
-    /// copy took first, takes the source the copy opened; nothing is taken from a copy of another
-    /// opening. A read that worked on the copy
+    /// copy took first, takes what that open gave the copy; nothing is taken from a copy of another
+    /// opening, or made before this one's read notes were forgotten. A read that worked on the copy
     /// clears a failure kept here. Whether the copy holds a window that neither this layer nor an
     /// earlier copy of it showed, whose features are still to be looked at.
     pub fn take_noted(&mut self, copy: &mut SourceLayer) -> bool {
-        let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
+        if self.forgotten != copy.forgotten {
+            return false;
+        }
         // An open both wait for lands in one slot, which the copy may have taken first.
         let landed = self.opening.as_ref().filter(|_| self.handle.is_none()).and_then(|slot| slot.lock().ok()?.clone());
-        let shared = matches!((&landed, &copy.handle), (Some(Ok(a)), Some(b)) if Arc::ptr_eq(a, b));
+        let shared = match (&landed, &copy.handle) {
+            (Some(Ok(a)), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(Err(e)), None) => copy.opening.is_none() && copy.error.as_ref() == Some(e),
+            _ => false,
+        };
+        let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
         if shared || (unopened && self.path == copy.path && self.table == copy.table) {
             self.opening = None;
             self.handle.clone_from(&copy.handle);
             self.conversion_info.clone_from(&copy.conversion_info);
+            self.conversion_fallback = copy.conversion_fallback.take();
+            self.conversion_notes_unsaid = std::mem::take(&mut copy.conversion_notes_unsaid);
+            (self.login, self.schema_refused) = (copy.login, copy.schema_refused);
         }
         if !self.same_opening(copy) {
             return false;
@@ -2156,12 +2172,18 @@ impl SourceLayer {
         if !copy.take_display_window() {
             return false;
         }
-        if copy.error.is_none() && self.error.is_some() {
-            self.clear_error();
+        match &copy.error {
+            None if self.error.is_some() => self.clear_error(),
+            // A copy kept across redraws can fail as it did before, after this layer got over it.
+            Some(error) if self.error.is_none() => {
+                self.error = Some(error.clone());
+                self.schema_refused = copy.schema_refused;
+            }
+            _ => {}
         }
         let read = copy.window.as_ref().map(WindowKey::from);
         let news = read != self.window.as_ref().map(WindowKey::from) && read != self.noted_window;
-        self.noted_window = read;
+        self.noted_window = read.or(self.noted_window);
         news
     }
 
@@ -2580,6 +2602,7 @@ impl SourceLayer {
             reads: _,
             display_read_said: _,
             noted_window: _,
+            forgotten: _,
             area_counts: _,
             area_features: _,
             conversion_info: _,
@@ -2658,6 +2681,72 @@ impl SourceLayer {
 
 #[cfg(test)]
 mod tests {
+    /// An open that failed in a shared slot, and what a copy's own open said, go to the layer.
+    #[test]
+    fn a_layer_takes_the_whole_outcome_of_an_open_its_copy_took() {
+        let slot = super::OpeningState::new();
+        let mut live = super::SourceLayer { opening: Some(slot.clone()), ..Default::default() };
+        let mut copy = live.clone();
+        *slot.lock().unwrap() = Some(Err("refused".into()));
+        (copy.opening, copy.error, copy.login) = (None, Some("refused".into()), true);
+        live.take_noted(&mut copy);
+        assert!(!live.is_pending() && live.login);
+        assert_eq!(live.error.as_deref(), Some("refused"));
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        (copy.error, copy.login, copy.conversion_fallback) = (Some("log in".into()), true, Some("saved copy".into()));
+        live.take_noted(&mut copy);
+        assert!(live.login);
+        assert_eq!(live.take_conversion_fallback().as_deref(), Some("saved copy"));
+    }
+
+    /// A copy that holds no window for a moment doesn't make the one it read before news again.
+    #[test]
+    fn a_window_given_as_news_isnt_news_after_a_copy_held_none() {
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let window = super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, own: None };
+        (copy.window, copy.reads) = (Some(window), 1);
+        assert!(live.take_noted(&mut copy));
+        (copy.window, copy.reads) = (None, 2);
+        live.take_noted(&mut copy);
+        (copy.window, copy.reads) = (Some(window), 3);
+        assert!(!live.take_noted(&mut copy));
+    }
+
+    /// Text read as null or not UTF-8, and other read notes, go back from a copy once.
+    #[test]
+    fn a_layer_takes_the_text_counts_and_notes_of_its_copy_once() {
+        let mut ds = rustgis_data::Dataset::new(
+            "t",
+            rustgis_data::GeometryType::Point,
+            vec![rustgis_data::Field::new("name", rustgis_data::FieldType::Text)],
+        );
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![rustgis_data::Value::Text("a".into())]);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("rustgis-copy-counts-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shp = dir.join("t.shp");
+        rustgis_data::io::write_path(&ds, &shp).unwrap();
+        let mut live = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
+        live.open().unwrap();
+        let mut copy = live.clone();
+        let window = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let (mut null, mut other, mut notes) = (0, 0, 0);
+        for _ in 0..3 {
+            copy.saw_null_text(&window, &[2]);
+            copy.saw_not_utf8(&window, &[3]);
+            copy.saw_read_notes(&["a note".into()]);
+            live.take_noted(&mut copy);
+            null += usize::from(live.take_null_text().is_some());
+            other += usize::from(live.take_not_utf8().is_some());
+            notes += live.take_read_notes().len();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((null, other, notes), (1, 1, 1));
+    }
+
     /// A layer whose open is still to be taken from its slot takes what a copy that took it noted.
     #[test]
     fn a_layer_still_to_take_a_shared_open_takes_what_its_copy_noted() {

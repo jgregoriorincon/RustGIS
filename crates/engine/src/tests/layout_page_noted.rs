@@ -143,6 +143,45 @@ fn a_copy_gives_back_nothing_the_maps_layer_had_still_to_say_when_it_was_made() 
 }
 
 #[test]
+fn a_kept_copy_that_fails_again_after_the_layer_recovered_is_said_again() {
+    let dir = Dir::new("again");
+    let shp = shapefile(&dir, false);
+    let mut s = streamed(&shp);
+    let remove = || {
+        std::fs::remove_file(&shp).unwrap();
+        std::fs::remove_file(shp.with_extension("dbf")).unwrap();
+    };
+    remove();
+    let mut copy = s.page_maps();
+    read_at(copy.maps_mut(), 0.4);
+    s.land_noted(&mut copy);
+    shapefile(&dir, false);
+    read_at(&mut s.project.maps, 100.0);
+    assert_eq!(s.project.maps[0].layers[0].source.as_ref().unwrap().error, None);
+    remove();
+    let mark = s.notice_mark();
+    read_at(copy.maps_mut(), 1.4);
+    s.land_noted(&mut copy);
+    assert!(s.project.maps[0].layers[0].source.as_ref().unwrap().error.is_some());
+    assert_eq!(said(&s, mark, "permits.shp"), 1);
+}
+
+#[test]
+fn nothing_is_taken_from_a_copy_read_before_the_file_was_written() {
+    let dir = Dir::new("written");
+    let mut s = streamed(&shapefile(&dir, true));
+    let mut copy = s.page_maps();
+    read(copy.maps_mut());
+    // As a write to the file leaves a source it keeps open (`gpkg::reset_sources`).
+    let source = s.project.maps[0].layers[0].source.as_mut().unwrap();
+    source.forget_read_notes();
+    source.reset();
+    let mark = s.notice_mark();
+    s.land_noted(&mut copy);
+    assert_eq!(said(&s, mark, "aren't dates"), 0);
+}
+
+#[test]
 fn nothing_is_taken_from_a_copy_of_a_source_opened_anew_since() {
     let dir = Dir::new("reopened");
     let mut s = streamed(&shapefile(&dir, true));
