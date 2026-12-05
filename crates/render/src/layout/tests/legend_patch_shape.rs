@@ -107,10 +107,10 @@ fn a_patchs_hatch_and_stacked_fills_stay_within_its_shape() {
     for shape in [LegendPatchShape::Rounded, LegendPatchShape::Circle] {
         let rect = drawn(&map, patch(30.0, 30.0, LegendPatchShape::Rectangle));
         let pm = drawn(&map, patch(30.0, 30.0, shape));
-        let inked = |pm: &Pixmap, x: u32, y: u32| pm.pixel(x, y).is_some_and(|p| p.red().abs_diff(p.blue()) > 60);
-        let (l, t, r, b) = bounds(&rect, |x, y| inked(&rect, x, y) && x < 200);
+        let in_a_fill = |pm: &Pixmap, x: u32, y: u32| pm.pixel(x, y).is_some_and(|p| p.red().abs_diff(p.blue()) > 60);
+        let (l, t, r, b) = bounds(&rect, |x, y| in_a_fill(&rect, x, y));
         for (x, y) in [(l + 2, t + 2), (r - 2, t + 2), (l + 2, b - 2), (r - 2, b - 2)] {
-            assert!(!inked(&pm, x, y), "{shape:?}: ink at the corner ({x}, {y})");
+            assert!(!in_a_fill(&pm, x, y), "{shape:?}: ink at the corner ({x}, {y})");
         }
         let blue = (l..=r)
             .flat_map(|x| (t..=b).map(move |y| (x, y)))
@@ -128,7 +128,9 @@ fn a_patchs_outline_follows_its_shape_and_stays_in_its_row() {
     for shape in [LegendPatchShape::Rounded, LegendPatchShape::Circle] {
         let pm = drawn(&map, patch(30.0, 30.0, shape));
         assert!(!blue(&pm, l + 2, t + 2), "{shape:?}: a square corner");
-        assert!(blue(&pm, (l + r) / 2, t + 2) || blue(&pm, (l + r) / 2, t + 6), "{shape:?}: no outline along the top");
+        // Each shape's top is the rectangle's, in the middle: its outline starts there too.
+        let top = (t..=b).find(|&y| blue(&pm, (l + r) / 2, y)).unwrap();
+        assert!(top - t <= 2, "{shape:?}: the outline starts {} px down", top - t);
         let (_, st, _, sb) = bounds(&pm, |x, y| blue(&pm, x, y));
         assert!(st >= t && sb <= b, "{shape:?}: {st}..{sb} past {t}..{b}");
     }

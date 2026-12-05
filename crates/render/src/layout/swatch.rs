@@ -133,14 +133,20 @@ pub(super) fn swatch_across(x: f32, w: f32, across: f32) -> (f32, f32) {
     (x + (w - across) / 2.0, across)
 }
 
-/// How wide and how tall a line or polygon swatch is, in pixels, as `(width, height, shape)`
-/// (#3559): its box's sides, a line's zigzag as wide and its bends within the same height, and the
-/// shape a polygon's takes of the box (#3835).
-pub(super) type PatchSize = (f32, f32, LegendPatchShape);
+/// How wide and how tall a line or polygon swatch is, in pixels (#3559): its box's sides, a line's
+/// zigzag as wide and its bends within the same height, and the shape a polygon's takes of the box
+/// (#3835).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PatchSize {
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) shape: LegendPatchShape,
+}
 
 /// The three points of a line swatch `across` pixels in the box, in pixels.
-pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), (across, tall, _): PatchSize) -> [(f32, f32); 3] {
-    let (x, w) = swatch_across(x, w, across);
+pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), size: PatchSize) -> [(f32, f32); 3] {
+    let (x, w) = swatch_across(x, w, size.width);
+    let tall = size.height;
     let cy = y + h / 2.0;
     // A third of the patch's height either way: 3 points at the default 9, the 3 a row of 15 always had.
     let bend = tall / 3.0;
@@ -149,10 +155,11 @@ pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), (across, tall, _):
 
 /// The bounds of a polygon swatch's shape, `across` pixels, in the box, in pixels: the patch, or
 /// for a circle the square of its shorter side in the patch's middle.
-pub(super) fn swatch_box((x, y, w, h): (f32, f32, f32, f32), (across, tall, shape): PatchSize) -> Option<Rect> {
-    let (across, tall) = match shape {
-        LegendPatchShape::Circle => (across.min(tall), across.min(tall)),
-        _ => (across, tall),
+pub(super) fn swatch_box((x, y, w, h): (f32, f32, f32, f32), size: PatchSize) -> Option<Rect> {
+    let short = size.width.min(size.height);
+    let (across, tall) = match size.shape {
+        LegendPatchShape::Circle => (short, short),
+        _ => (size.width, size.height),
     };
     let (x, w) = swatch_across(x, w, across);
     Rect::from_xywh(x, y + (h - tall) / 2.0, w, tall)
@@ -167,7 +174,7 @@ fn swatch_corners(cell: (f32, f32, f32, f32), across: PatchSize) -> Option<Vec<(
     const PIECES: u8 = 32;
     let b = swatch_box(cell, across)?;
     let short = b.width().min(b.height());
-    let radius = match across.2 {
+    let radius = match across.shape {
         LegendPatchShape::Rounded => short / 4.0,
         LegendPatchShape::Circle => short / 2.0,
         LegendPatchShape::Rectangle | LegendPatchShape::Invalid => {
@@ -212,7 +219,7 @@ pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: Geome
     let Some((p, stroke)) = flat_swatch_outline(cell, gt, s, at) else { return };
     if gt != GeometryType::Polyline {
         // A rectangle is filled as it always was; another shape by its own path.
-        if at.0.2 == LegendPatchShape::Rectangle {
+        if at.0.shape == LegendPatchShape::Rectangle {
             pm.fill_rect(p.bounds(), &paint(s.fill, 1.0), Transform::identity(), None);
         } else {
             pm.fill_path(&p, &paint(s.fill, 1.0), FillRule::Winding, Transform::identity(), None);

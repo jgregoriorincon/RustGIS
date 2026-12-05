@@ -889,7 +889,7 @@ impl Patch {
     /// The patch's sides in pixels, at `size` times the default and `ppp` pixels a point, and its
     /// shape.
     pub(super) fn across(self, size: f32, ppp: f32) -> swatch::PatchSize {
-        (self.width * size * ppp, self.height * size * ppp, self.shape)
+        swatch::PatchSize { width: self.width * size * ppp, height: self.height * size * ppp, shape: self.shape }
     }
 }
 

@@ -9261,8 +9261,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
     // A thin one stays within its row and keeps the plain swatch it always had.
     let thin = rustgis_map::Symbol { stroke_width: 1.0, ..wide };
     let row = (0.0, 0.0, LEGEND_SWATCH, LEGEND_ROW);
-    let b = swatch_ink(row, GeometryType::Polyline, (&thin, &[], &[]), ((LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default()), 1.0))
-        .unwrap();
+    let b = swatch_ink(row, GeometryType::Polyline, (&thin, &[], &[]), (Patch::default().across(1.0, 1.0), 1.0)).unwrap();
     assert!(b.top() >= 0.0 && b.bottom() <= LEGEND_ROW, "{b:?}");
     // A polygon's wide outline is cut at its row's top and bottom, plain or stacked, and on the
     // left at the legend's edge, where nothing lies before its column.
@@ -9295,7 +9294,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
                 (&outlined, &[], &[]),
                 1.0,
                 1e6,
-                (1.0, (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default()), (lead, 6.0)),
+                (1.0, Patch::default().across(1.0, 1.0), (lead, 6.0)),
             )
         });
         let (_, left) = ink(&pm, (0, 0, 255));
@@ -9421,7 +9420,7 @@ fn a_plain_line_or_polygon_keeps_its_swatch() {
 #[test]
 fn a_line_swatch_is_as_thin_as_the_map_draws_it() {
     let cell = (0.0, 0.0, LEGEND_SWATCH, LEGEND_ROW);
-    let across = (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT, Default::default());
+    let across = Patch::default().across(1.0, 1.0);
     for (width, ppp, drawn) in [(0.0, 1.0, 0.5), (0.3, 1.0, 0.5), (0.75, 1.0, 0.75), (2.0, 1.0, 2.0), (0.3, 2.0, 0.6), (f32::NAN, 1.0, 0.5)]
     {
         let s = rustgis_map::Symbol { stroke_width: width, ..rustgis_map::Symbol::default_for(GeometryType::Polyline, 0) };
