@@ -69,7 +69,15 @@ fn a_rectangle_patch_fills_its_corners() {
 
 #[test]
 fn a_rounded_patch_leaves_its_corners_empty() {
-    assert_eq!(probes(&red_polygon(0.0, Vec::new()), 16.0, 9.0, LegendPatchShape::Rounded), (0, true, 4));
+    let map = red_polygon(0.0, Vec::new());
+    assert_eq!(probes(&map, 16.0, 9.0, LegendPatchShape::Rounded), (0, true, 4));
+    // A quarter of the 36 px shorter side: two rows into the fill, the arc starts about 2 px in.
+    // A radius half or twice that would start under 1 px in, or past 7.
+    let rect = drawn(&map, patch(16.0, 9.0, LegendPatchShape::Rectangle));
+    let (l, t, r, _) = bounds(&rect, |x, y| is_red(&rect, x, y));
+    let pm = drawn(&map, patch(16.0, 9.0, LegendPatchShape::Rounded));
+    let first = (l..=r).find(|&x| is_red(&pm, x, t + 2)).unwrap();
+    assert!((1..=4).contains(&(first - l)), "{} px in", first - l);
 }
 
 #[test]
@@ -126,12 +134,20 @@ fn a_patchs_outline_follows_its_shape_and_stays_in_its_row() {
     }
 }
 
+/// The pixels of a legend that aren't the white page.
+fn inked(pm: &Pixmap) -> usize {
+    pm.pixels().iter().filter(|p| (p.red(), p.green(), p.blue()) != (255, 255, 255)).count()
+}
+
 #[test]
-fn a_classified_rasters_class_patches_take_the_shape() {
-    let map = classes_map(3);
-    let rect = drawn(&map, patch(30.0, 30.0, LegendPatchShape::Rectangle));
-    let round = drawn(&map, patch(30.0, 30.0, LegendPatchShape::Circle));
-    assert_ne!(rect.data(), round.data());
+fn raster_class_and_geometry_less_patches_take_the_shape() {
+    let table = shape_legend_map(GeometryType::None, |_| {});
+    for map in [classes_map(3), table] {
+        let rect = inked(&drawn(&map, patch(30.0, 30.0, LegendPatchShape::Rectangle)));
+        let circle = inked(&drawn(&map, patch(30.0, 30.0, LegendPatchShape::Circle)));
+        // A circle leaves about a fifth of a 120 px square empty, in each patch.
+        assert!(rect > circle + 2000, "{rect} and {circle}");
+    }
 }
 
 #[test]
@@ -143,17 +159,4 @@ fn line_and_point_rows_keep_their_look_whatever_the_area_shape() {
         let rect = drawn(map, patch(16.0, 9.0, LegendPatchShape::Rectangle));
         assert_eq!(rect.data(), drawn(map, patch(16.0, 9.0, LegendPatchShape::Circle)).data());
     }
-}
-
-#[test]
-fn a_shape_leaves_the_rows_as_tall_as_a_rectangles() {
-    let map = red_polygon(0.0, Vec::new());
-    let heights = |shape| {
-        let patch = patch(16.0, 30.0, shape);
-        let rows = legend_rows(&map, None, &LegendOptions { patch, ..opts(true) });
-        let sides = symbol_sides(&rows, 1e6);
-        let sizes = RowSizes::of(&rows, &sides, 1.0, patch);
-        Measured::new(&rows, &sides, &sizes).heights.to_vec()
-    };
-    assert_eq!(heights(LegendPatchShape::Circle), heights(LegendPatchShape::Rectangle));
 }

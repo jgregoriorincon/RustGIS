@@ -107,3 +107,20 @@ fn a_files_unknown_patch_shape_is_read_as_a_rectangle_and_counted() {
     assert_eq!(read(Value::Null), (Value::Null, 0));
     assert_eq!(read(json!("circle")), (json!("circle"), 0));
 }
+
+#[test]
+fn a_saved_patch_shape_is_drawn_on_the_page_in_pixels_and_svg() {
+    let (mut s, legend) = laid_out();
+    let drawn = |s: &mut Session| {
+        let layout = s.project.layouts[0].clone();
+        let info = crate::render::layout::PageInfo::default();
+        let page = crate::render::layout::render(&layout, &mut s.project.maps, 96.0, &info).unwrap();
+        let (svg, _) = crate::render::svg::layout_svg(&layout, &mut s.project.maps, 96.0, &info).unwrap();
+        (page.data().to_vec(), svg)
+    };
+    let rectangle = drawn(&mut s);
+    s.run("layout.update", &json!({"element": legend, "patchShape": "circle"})).unwrap();
+    let circle = drawn(&mut s);
+    assert!(rectangle.0 != circle.0, "the page's pixels");
+    assert!(rectangle.1 != circle.1, "the page's SVG");
+}
