@@ -8085,7 +8085,7 @@ fn render_frame(
                                     fits: EVERY_FORM,
                                 });
                                 line_alternatives.append(&mut later);
-                                // Its first place and these: what a lock's two-line numbers count from.
+                                // Its first place and these: what a lock's form numbers count from.
                                 debug_assert!(!fixed_places || line_alternatives.len() + 1 == usize::from(STACKING_PLACES));
                             }
                             let (px, py) = first.map_or((lx, ly), |first| place_at(first, class.placement));
