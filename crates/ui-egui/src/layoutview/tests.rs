@@ -2166,6 +2166,8 @@ fn a_north_arrows_svg_is_chosen_and_removed_in_the_format_pane() {
         let rows = [(Role::ComboBox, "Style"), (Role::ComboBox, "Font"), (Role::CheckBox, "Halo"), (Role::SpinButton, "Halo width")];
         let off = rows.map(|(role, label)| h.get_by_role_and_label(role, label).accesskit_node().is_disabled());
         assert!(off.iter().all(|d| *d == off[0]), "{off:?}");
+        let colours: Vec<bool> = h.query_all_by_role(Role::ColorWell).map(|n| n.accesskit_node().is_disabled()).collect();
+        assert_eq!(colours, [false, false], "Fill and Outline stay usable");
         off[0]
     };
     let mut h = format_harness(app);
@@ -2173,11 +2175,14 @@ fn a_north_arrows_svg_is_chosen_and_removed_in_the_format_pane() {
     h.run_steps(3);
     assert_eq!(h.state().session.undo_depth(), depth, "opening the pane changed nothing");
     assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Custom").is_none());
+    h.get_by_label("None");
     assert!(!dimmed(&h));
     choose_file(&mut h, None);
     assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
+    let mark = h.state().session.notice_mark();
     choose_file(&mut h, Some(&note));
     assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth), "a file that isn't an SVG changes nothing");
+    assert!(h.state().session.notices_since(mark).iter().any(|n| n.error && n.text.contains("north arrow's image")), "it says why");
     choose_file(&mut h, Some(&arrow_file));
     assert_eq!((svg(&h).as_deref(), h.state().session.undo_depth()), (Some(text), depth + 1));
     h.get_by_label("Custom");
