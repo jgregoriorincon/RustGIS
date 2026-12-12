@@ -4451,6 +4451,13 @@ impl RustGisApp {
             if id == "layer.sizeBy" {
                 return readjob::run(self, "layer.sizeBy", params);
             }
+            // Zooming to a layer read in place measures the features its definition query shows
+            // (#4301): the database asked, on a thread of its own.
+            if let Some(command) = rustgis_engine::cmd::shown::COMMANDS.into_iter().find(|c| *c == id)
+                && rustgis_engine::cmd::shown::measures(&self.session, command, &params)
+            {
+                return readjob::run(self, command, params);
+            }
             // Selecting by radius measures every drawn feature: on a thread of its own (#3241).
             if id == "select.byRadius" {
                 return readjob::run(self, "select.byRadius", params);

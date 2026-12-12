@@ -421,8 +421,36 @@ pub(in crate::cmd::layout) fn set_frame(s: &mut Session, li: usize, frame: u32, 
     Ok(())
 }
 
-pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResult {
+/// The map (its position) and layers a frame zoom fits to ("full" or "layer"), whose shown
+/// extent a layer read in place measures ([`crate::cmd::shown`]). `None` for any other zoom, or
+/// one the command refuses.
+pub(crate) fn frame_zoom_layers(s: &Session, p: &Value) -> Option<(usize, Vec<u32>)> {
+    let l = s.project.layouts.get(index(s, p).ok()?)?;
+    let frame = zoom_frame(l, p).ok()?;
+    unlocked(l, frame).ok()?;
+    let m = frame_map(s, l, frame).ok()?;
+    let ids = match ps(p, "to").unwrap_or("view") {
+        "full" => m.layers.iter().filter(|x| m.shows(x)).map(|x| x.id).collect(),
+        "layer" => vec![crate::cmd::given_layer(m, p, "layer")?.ok()?.id],
+        _ => return None,
+    };
+    Some((s.project.maps.iter().position(|x| std::ptr::eq(x, m))?, ids))
+}
+
+/// The layout (its index) and the map frame Zoom Frame with `p` zooms, to pin them while it
+/// measures off the window thread.
+pub(crate) fn frame_zoom_target(s: &Session, p: &Value) -> Result<(usize, u32), String> {
     let li = index(s, p)?;
+    let l = s.project.layouts.get(li).ok_or("no layout")?;
+    Ok((li, zoom_frame(l, p)?))
+}
+
+pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResult {
+    // Measured ahead, the layout it was asked for, found by its identity.
+    let li = match crate::cmd::shown::measure(s, "layout.frameZoom", p)? {
+        Some(li) => li,
+        None => index(s, p)?,
+    };
     let basis = scale_box_basis(s, li);
     let l = s.project.layouts.get(li).ok_or("no layout")?;
     let frame = zoom_frame(l, p)?;
