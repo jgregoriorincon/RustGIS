@@ -2168,23 +2168,17 @@ fn a_north_arrows_svg_is_chosen_and_removed_in_the_format_pane() {
         assert!(off.iter().all(|d| *d == off[0]), "{off:?}");
         off[0]
     };
-    let choose = |h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>| {
-        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
-        h.get_by_label("Choose File…").click();
-        h.run_steps(3);
-        assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
-    };
     let mut h = format_harness(app);
     let depth = h.state().session.undo_depth();
     h.run_steps(3);
     assert_eq!(h.state().session.undo_depth(), depth, "opening the pane changed nothing");
     assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Custom").is_none());
     assert!(!dimmed(&h));
-    choose(&mut h, None);
+    choose_file(&mut h, None);
     assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
-    choose(&mut h, Some(&note));
+    choose_file(&mut h, Some(&note));
     assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth), "a file that isn't an SVG changes nothing");
-    choose(&mut h, Some(&arrow_file));
+    choose_file(&mut h, Some(&arrow_file));
     assert_eq!((svg(&h).as_deref(), h.state().session.undo_depth()), (Some(text), depth + 1));
     h.get_by_label("Custom");
     assert!(dimmed(&h));
@@ -4885,6 +4879,15 @@ fn format_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp>
     )
 }
 
+/// Clicks Choose File… with the dialog answering `picked` (cancelled when `None`).
+fn choose_file(h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>) {
+    use egui_kittest::kittest::Queryable;
+    crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
+    h.get_by_label("Choose File…").click();
+    h.run_steps(3);
+    assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
+}
+
 /// A picture's file in the Format pane: its name shown (the folders never in the label's text, only
 /// on hover and as its description for screen readers), opening sends nothing, Choose File…
 /// cancelled sends nothing, a file picked is read and remembered in one undo step, and a file
@@ -4919,17 +4922,10 @@ fn a_pictures_file_is_shown_and_chosen_again_in_one_undo_step() {
     assert_eq!(source.as_deref(), Some(first.as_str()));
     h.get_by_label("first.png");
     assert!(h.query_by_label(&first).is_none(), "the folders are never the label's text");
-    // Choose File… once the dialog has answered `picked` (cancelled when `None`).
-    let choose = |h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>| {
-        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
-        h.get_by_label("Choose File…").click();
-        h.run_steps(3);
-        assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
-    };
-    choose(&mut h, None);
+    choose_file(&mut h, None);
     assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
     assert_eq!(picture(h.state()), (Some(first.clone()), first_image.clone()));
-    choose(&mut h, Some(&second));
+    choose_file(&mut h, Some(&second));
     let (source, second_image) = picture(h.state());
     assert_eq!(source.as_deref(), Some(second.as_str()));
     assert_ne!(second_image, first_image, "the picked file is read");
@@ -4937,7 +4933,7 @@ fn a_pictures_file_is_shown_and_chosen_again_in_one_undo_step() {
     h.get_by_label("second.png");
     assert!(h.query_by_label("first.png").is_none());
     let mark = h.state().session.notice_mark();
-    choose(&mut h, Some(&note));
+    choose_file(&mut h, Some(&note));
     assert_eq!(picture(h.state()), (Some(second.clone()), second_image), "a file that isn't a picture changes nothing");
     assert_eq!(h.state().session.undo_depth(), depth + 1, "a refused file is no step");
     let refused: Vec<String> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
