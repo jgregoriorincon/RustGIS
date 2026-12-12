@@ -7155,9 +7155,9 @@ fn render_frame_attempt(
             // project only their retained display vertices, leaving interaction geometry lazy.
             // A layer held in memory in longitude/latitude whose labels are the only
             // thing wanting exact positions has each projected as its label is placed, not all at once.
-            let labels_per_row = globe.is_none() && !complete_source && !display.paused && layer.labels_per_row();
+            let keeps_points = globe.is_none() && !complete_source && !display.paused && layer.keeps_label_points();
             let display_only = globe.is_none()
-                && ((!layer.labels.enabled && layer.labels.obstacle_weight == 0) || display.paused || labels_per_row)
+                && ((!layer.labels.enabled && layer.labels.obstacle_weight == 0) || display.paused || keeps_points)
                 && layer.selection.is_empty()
                 && !layer.graphics
                 && layer.aggregation.is_none()
@@ -7166,7 +7166,7 @@ fn render_frame_attempt(
                 && layer.diagram.is_none()
                 && layer.prepare_display(&flat, thin_tol, complete_source);
             // Without a display copy the exact geometry is already what the labels read.
-            let project_per_row = labels_per_row && display_only;
+            let project_per_row = keeps_points && display_only;
             if globe.is_some() {
                 // In longitude/latitude, which the globe draws (none for a layer held there).
                 layer.lonlat_in();
@@ -8496,6 +8496,7 @@ fn render_frame_attempt(
                     } else {
                         g
                     };
+                    // (`cached` and `fresh`: `None` is no point known yet, `Some(None)` a point worked out to be none.)
                     let Some(c) = cached.or(fresh).unwrap_or_else(|| g.label_point()) else { continue };
                     // Where the label point is on the screen, `None` when it is out of view (or
                     // behind the globe): then only a line labelled along it can be, on its

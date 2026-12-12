@@ -1802,7 +1802,7 @@ impl Layer {
         self.trim_display_levels(budget);
         // Room for the label points only where a frame may keep them: the labels of a polygon layer
         // held in memory in longitude/latitude, each projected as it is placed (#4387).
-        let reads_label_points = self.labels_per_row() && !whole_layer_eligible;
+        let reads_label_points = self.keeps_label_points() && !whole_layer_eligible;
         if let Some(i) = self.display_levels.iter().position(|d| d.level == level && d.whole_layer_eligible == whole_layer_eligible) {
             let hit = self.display_levels.remove(i);
             // A level made before its labels were on has no room counted for their points: made anew.
@@ -1917,7 +1917,7 @@ impl Layer {
     /// its label point with the display copy (#4387): a polygon layer held in memory in
     /// longitude/latitude, labelled, with no obstacle weight. The frame's own conditions (a globe,
     /// a paused frame, a streamed chunk) come with it where it is used.
-    pub fn labels_per_row(&self) -> bool {
+    pub fn keeps_label_points(&self) -> bool {
         self.geometry_type() == GeometryType::Polygon
             && self.labels.enabled
             && self.labels.obstacle_weight == 0
