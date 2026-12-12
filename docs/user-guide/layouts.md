@@ -547,8 +547,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   a dark N, dark behind a light one) unless picked, and its **Halo width** is how far it reaches
   beyond the letter (0 to 10 points, 1 by default). From a command, `"halo":true`, `"haloColor"`
   and `"haloWidth"`; turned off, the colour and width are kept. PDF and SVG keep the halo as text.
-  To use your own north symbol, give the north arrow an SVG from a command (`"svg"` with its text,
-  or `"path"` with a file on this computer; `"svg":null` brings the arrow back): it replaces the
+  To use your own north symbol, click **Choose File…** under **SVG** (**Remove** brings the arrow
+  back; while the SVG is drawn, **Style**, **Font** and the halo are dimmed), or give the north
+  arrow an SVG from a command (`"svg"` with its text, or `"path"` with a file on this computer;
+  `"svg":null` brings the arrow back): it replaces the
   whole box, the N too, which the SVG draws itself as paths, with **Fill** and **Outline** set
   where the SVG has `param(fill)` and `param(outline)`, and turns with the map, N included. It is
   read as a marker's SVG is: one with filters, text, images, links to other files or animation, or

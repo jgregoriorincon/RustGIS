@@ -2137,6 +2137,98 @@ fn a_north_arrow_takes_a_halo_in_the_format_pane() {
     assert_eq!(halo(&h), TextHalo::default());
 }
 
+/// A north arrow's SVG (#4391) is chosen and removed in the Format pane, one undo step each, and
+/// while it is drawn the rows it doesn't use (Style, Font, halo) are dimmed, Fill and Outline not.
+#[test]
+fn a_north_arrows_svg_is_chosen_and_removed_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::ElementKind;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    let (arrow_file, note) = (at("north.svg"), at("note.svg"));
+    let text = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M5 0L10 10H0Z"/></svg>"#;
+    std::fs::write(&arrow_file, text).unwrap();
+    std::fs::write(&note, "a note, not an SVG").unwrap();
+    crate::dialogs::PICKED.with(|p| *p.borrow_mut() = None);
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Arrow", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let id = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::NorthArrow { .. })).unwrap().id;
+    app.run("layout.update", json!({"layout": li, "element": id, "halo": true})).unwrap();
+    app.layout.selected = Some(id);
+    let svg = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        ElementKind::NorthArrow { svg, .. } => svg.as_deref().map(String::from),
+        kind => panic!("{kind:?}"),
+    };
+    // Whether the rows the SVG doesn't use are dimmed, all alike.
+    let dimmed = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let rows = [(Role::ComboBox, "Style"), (Role::ComboBox, "Font"), (Role::CheckBox, "Halo"), (Role::SpinButton, "Halo width")];
+        let off = rows.map(|(role, label)| h.get_by_role_and_label(role, label).accesskit_node().is_disabled());
+        assert!(off.iter().all(|d| *d == off[0]), "{off:?}");
+        off[0]
+    };
+    let choose = |h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>| {
+        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
+        h.get_by_label("Choose File…").click();
+        h.run_steps(3);
+        assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
+    };
+    let mut h = format_harness(app);
+    let depth = h.state().session.undo_depth();
+    h.run_steps(3);
+    assert_eq!(h.state().session.undo_depth(), depth, "opening the pane changed nothing");
+    assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Custom").is_none());
+    assert!(!dimmed(&h));
+    choose(&mut h, None);
+    assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
+    choose(&mut h, Some(&note));
+    assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth), "a file that isn't an SVG changes nothing");
+    choose(&mut h, Some(&arrow_file));
+    assert_eq!((svg(&h).as_deref(), h.state().session.undo_depth()), (Some(text), depth + 1));
+    h.get_by_label("Custom");
+    assert!(dimmed(&h));
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth + 2));
+    assert!(h.query_by_label("Custom").is_none() && !dimmed(&h));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(svg(&h).is_some() && dimmed(&h), "the rows follow undo");
+}
+
+/// A saved SVG that can't be drawn leaves the built-in arrow (#4391): its rows stay usable and
+/// Remove takes the SVG away.
+#[test]
+fn a_north_arrows_undrawable_svg_keeps_its_rows_and_can_be_removed() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::{ElementKind, Layout};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Arrow", "template": "map"})).unwrap();
+    let mut broken: Layout = app.session.project.layouts[app.session.active_layout.unwrap()].clone();
+    broken.name = "Broken".to_string();
+    for e in &mut broken.elements {
+        if let ElementKind::NorthArrow { svg, .. } = &mut e.kind {
+            *svg = Some("not an svg".into());
+        }
+    }
+    app.run("layout.import", json!({"text": serde_json::to_string(&broken).unwrap()})).unwrap();
+    let li = app.session.project.layouts.iter().position(|l| l.name == "Broken").unwrap();
+    app.session.active_layout = Some(li);
+    let id = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::NorthArrow { .. })).unwrap().id;
+    app.layout.selected = Some(id);
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    h.get_by_label("Custom");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Style").accesskit_node().is_disabled());
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Font").accesskit_node().is_disabled());
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    let kind = &h.state().session.project.layouts[li].element(id).unwrap().kind;
+    assert!(matches!(kind, ElementKind::NorthArrow { svg: None, .. }), "{kind:?}");
+}
+
 /// A legend's halo (#3722) is set in the Format pane through layout.update.
 #[test]
 fn a_legend_takes_a_halo_in_the_format_pane() {
