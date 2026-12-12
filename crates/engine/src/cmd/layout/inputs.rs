@@ -379,6 +379,10 @@ pub(in crate::cmd::layout) fn object_inputs(input: &crate::cmd::InputContext<'_>
     let layout = s.project.layouts.get(i).ok_or("no layout")?;
     let mut inputs = crate::cmd::Inputs::layers(std::iter::empty());
     inputs.state = json!({"layout":i,"name":layout.name});
+    // A name is approved as the element that has it then.
+    if p.get("element").is_some_and(Value::is_string) {
+        inputs.state["element"] = json!(element_id(input, p).ok());
+    }
     Ok(inputs)
 }
 /// Browser name-based actions use their existing name-to-layout parameter projection.
