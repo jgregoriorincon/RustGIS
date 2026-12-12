@@ -507,6 +507,19 @@ impl Element {
     }
 }
 
+/// `base`, or `base 2`, `base 3`… while `taken`, kept to `max` characters.
+pub fn numbered_within(base: &str, max: usize, taken: impl Fn(&str) -> bool) -> String {
+    let base: String = base.chars().take(max).collect();
+    let mut name = base.clone();
+    let mut k = 1u64;
+    while taken(&name) {
+        k += 1;
+        let suffix = format!(" {k}");
+        name = base.chars().take(max.saturating_sub(suffix.len())).chain(suffix.chars()).collect();
+    }
+    name
+}
+
 /// A side of an element's box (mm) held within what one can be.
 fn element_side(mm: f64) -> f64 {
     finite_or(mm, 1.0).clamp(MIN_ELEMENT_MM, 5000.0)
@@ -702,7 +715,7 @@ impl Layout {
         }
     }
 
-    /// The ids of the elements named `name`, whatever its case: one, but for a project saved
+    /// The ids of the elements named `name`, ignoring ASCII case: one, but for a project saved
     /// before names were each element's own.
     pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u32> + 'a {
         self.elements.iter().filter(move |e| e.name.eq_ignore_ascii_case(name)).map(|e| e.id)
@@ -714,15 +727,8 @@ impl Layout {
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
         let (w, h) = (element_side(w), element_side(h));
-        let base: String = name.into();
-        let mut name = base.clone();
-        let mut k = 1u64;
-        while self.named(&name).next().is_some() {
-            k += 1;
-            let number = format!(" {k}");
-            // Kept within the length a load keeps.
-            name = base.chars().take(200usize.saturating_sub(number.len())).chain(number.chars()).collect();
-        }
+        // Kept within the length a load keeps.
+        let name = numbered_within(&name.into(), 200, |n| self.named(n).next().is_some());
         self.elements.push(Element {
             id,
             name,

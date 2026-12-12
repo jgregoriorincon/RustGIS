@@ -343,7 +343,7 @@ pub fn commands() -> Vec<C> {
         C::new("layout.update", "Element Properties", "Publish › Element", update).inputs(update_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             concat!(
                 r##"{"layout"?, "##,
-                r##""element": id|name (a name is taken in any case; one that several elements of an older project share asks for the id), "##,
+                r##""element": id|name (a name is matched ignoring ASCII case; one that several elements of an older project share asks for the id), "##,
                 r##""x"?, "##,
                 r##""y"?, "##,
                 r##""w"?, "##,
@@ -601,8 +601,8 @@ fn element_named(l: &Layout, name: &str) -> Result<u32, String> {
     }
 }
 
-/// Refuses to rename element `id` to a name another element of its layout has. Its own name, in
-/// any case, is its own, also where a saved project repeats it.
+/// Refuses to rename element `id` to a name another element of its layout has. Its own name, ignoring
+/// ASCII case, is its own, also where a saved project repeats it.
 fn name_free(l: &Layout, id: u32, name: &str) -> Result<(), String> {
     let own = l.element(id).is_some_and(|e| e.name.eq_ignore_ascii_case(name));
     if !own && l.named(name).next().is_some() {

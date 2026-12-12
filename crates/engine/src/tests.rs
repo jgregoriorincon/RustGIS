@@ -9181,6 +9181,8 @@ fn publication_layouts_fit_their_pages() {
     s.run("layout.update", &json!({"layout": li, "element": scale_text, "text": "{scale}"})).unwrap();
     s.run("layout.update", &json!({"layout": li, "element": frame, "scale": 1_500_000.0})).unwrap();
     let (b, arrow) = (id_of(&s, "Scale Box"), id_of(&s, "North Arrow"));
+    // Numbered, as an arrow added again is (#4352): it is still a north arrow to stay off.
+    s.run("layout.update", &json!({"layout": li, "element": arrow, "name": "North Arrow 2"})).unwrap();
     let boxed = s.project.layouts[li].element(b).cloned().unwrap();
     // Beside it on the side it grows to: the left one when it keeps its right edge.
     let x = if boxed.x + boxed.w / 2.0 > frame_x_mid(&s, li, frame) { boxed.x - 5.5 } else { boxed.x + boxed.w + 0.5 };

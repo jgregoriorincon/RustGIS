@@ -16,9 +16,9 @@ Both `layout.new` and each layout in `info` include an `elements` array with eac
 `element` ID, `name` and `kind`, ready to use in `layout.update` or `layout.removeElement`.
 The existing layout index, name and `info` map-frame summaries keep their meanings.
 
-A name is an element's own within its layout, whatever its case: a new or duplicated element whose
-name is taken is numbered (`Text 2`), and a rename to a name in use is refused. Every command's
-`element` takes the ID or the name, `"element": "Title"`. A project saved with repeated names keeps
+A name is an element's own within its layout, ignoring ASCII case: a new or duplicated element whose
+name is taken is numbered (`Text 2`), and a rename to a name in use is refused. The `element` of every
+`layout.*` command takes the ID or the name, `"element": "Title"`. A project saved with repeated names keeps
 them, and such a name asks for the ID. To visit a family of elements, filter `info`'s list by name.
 Layouts open as tabs next to the maps; while one is open, its groups lead the Publish tab:
 

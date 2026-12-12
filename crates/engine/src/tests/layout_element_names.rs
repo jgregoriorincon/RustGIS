@@ -98,6 +98,9 @@ fn zoom_frame_takes_a_frames_name() {
     s.run("layout.frameZoom", &json!({"element": "Map Frame", "to": "full"})).unwrap();
     let why = s.run("layout.frameZoom", &json!({"element": "Title", "to": "full"})).unwrap_err();
     assert!(why.ends_with("isn't a map frame"), "{why}");
+    // "frame" is the same parameter under its other name.
+    let why = s.run("layout.frameZoom", &json!({"frame": "Title", "to": "full"})).unwrap_err();
+    assert!(why.ends_with("isn't a map frame"), "{why}");
 }
 
 #[test]
