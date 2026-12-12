@@ -439,8 +439,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.addElement={"kind":"grid","step":0.5,"style":"ticks","format":"dms","edges":["top","bottom","left","right"],"labelOrientation":"vertical"}`
   (given again, it changes only the options it names; `"stepY"` spaces the lines across, latitudes
   or northings, apart from `"step"`, which then spaces the ones up; 0 or null makes it the same as
-  `"step"` again, and a negative one is refused. A graticule draws at most 200 lines up and 400 across with a `"stepY"` (without one, the two share a budget of 400, and one step serves both); a step that would take more is widened to about 50 lines, each way over its own side of the frame with a `"stepY"` and over the longer side without, and a notice (`changed.grid-step`) says so, rather than the lines covering only the first part of the frame. A step that fits is left as it is. A change of grid type clears both steps, as degrees and metres don't carry
-  over. An MGRS grid has one step: a stored step across is kept for when MGRS is off and not drawn
+  `"step"` again, and a negative one is refused. A graticule draws at most 200 lines up and 400 across with a `"stepY"` (without one, the two share a budget of 400, and one step serves both); a step that would take more is widened to about 50 lines, each way over its own side of the frame with a `"stepY"` and over the longer side without, and a notice (`changed.grid-step`) says so, rather than the lines covering only the first part of the frame. A step that fits is left as it is. A change of grid type clears both steps, as degrees and map units don't carry
+  over, and a notice (`changed.grid-type-step`) names the ones it cleared; a step given with the
+  type takes the old one's place. An MGRS grid has one step: a stored step across is kept for when MGRS is off and not drawn
   while it is on, and giving `"stepY"` with MGRS is refused), or `layout.update` with
   `"grid": {…}` (`false` removes the grid). On a map on the globe the lines are drawn on the
   globe, and stop at its horizon. A frame that shows the whole globe has nothing beyond its rim,
@@ -517,7 +518,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   colour, width, edges and side label orientation are as for a graticule. A system that isn't
   projected (a latitude/longitude one) is refused: that is a graticule's job. From a command:
   `layout.update={"element":1,"grid":{"type":"measured","crs":"EPSG:25832","step":1000,"short":true}}`;
-  a change of type without a step picks one, as degrees and metres don't carry over.
+  a change of type without a step picks one, as degrees and map units don't carry over.
 - **MGRS labels**: a measured grid's **MGRS labels** name each 100 km square that shows with
   its grid zone designation and square letters (`32T MT`), in the middle of what shows of it, and
   label the lines by their kilometres' last two digits (`05`; whole, at an interval of 100 km or

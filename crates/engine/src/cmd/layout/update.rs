@@ -334,6 +334,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     // `true` adds the default one, an object changes the options it names, and null (not set)
     // leaves it as it is.
     let held;
+    // The steps a change of grid type clears, said once the update is made (#4067).
+    let mut cleared = None;
     let (restyled, new_grid, new_indicator, new_numbers, new_border, new_sections) = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         let kind = &l.element(id).ok_or_else(|| format!("no element {id}"))?.kind;
@@ -372,7 +374,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 // The default grid where there is none; the frame's grids as they are otherwise.
                 Value::Bool(true) if kind.grid_list().next().is_none() => vec![Grid::default()],
                 Value::Bool(true) => kind.grid_list().cloned().collect(),
-                Value::Object(_) => grids_changed(kind, v, false)?,
+                Value::Object(_) => {
+                    let (new, said) = grids_changed(kind, v, false)?;
+                    cleared = said;
+                    new
+                }
                 _ => return Err("grid is an object of grid options, or false to remove it".into()),
             }),
             (_, Some(_)) => return Err("only map frames have a grid".into()),
@@ -1205,6 +1211,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(text) = p.get("grid").and_then(|grid| grid.get("crs")).and_then(Value::as_str) {
         crate::cmd::say_crs_note(s, text);
+    }
+    if let Some(text) = cleared {
+        s.notify_loss(rustgis_data::loss::LossCode::ChangedGridTypeStep, text);
     }
     // Its frame drawn at another scale or width, or the text under its bar changed: a
     // publication's scale bar box measured again.

@@ -1012,10 +1012,14 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let frame = frame_of(l, p)?;
             unlocked(l, frame)?;
             let kind = &l.element(frame).ok_or("no such map frame")?.kind;
-            let new = grids_changed(kind, p, b(p, "off").unwrap_or(false))?;
+            // A grid of another type over one of the frame's clears its steps (#4067).
+            let (new, cleared) = grids_changed(kind, p, b(p, "off").unwrap_or(false))?;
             let l = active(s, p)?;
             if let Some(e) = l.element_mut(frame) {
                 e.kind.set_grid_list(new);
+            }
+            if let Some(text) = cleared {
+                s.notify_loss(rustgis_data::loss::LossCode::ChangedGridTypeStep, text);
             }
             if !b(p, "off").unwrap_or(false)
                 && let Some(text) = ps(p, "crs")
@@ -1409,9 +1413,15 @@ pub(in crate::cmd::layout) fn nested_ignored_keys(name: &str, v: &Value, known: 
 
 /// A map frame's grids after the one at `p`'s `"index"` (the first without one) is changed by
 /// `p`'s grid options, added as the next one, or (`off`) removed, the later ones moving up (#4019).
-/// Options not given keep that grid's, or the defaults for a new one.
-pub(in crate::cmd::layout) fn grids_changed(kind: &ElementKind, p: &Value, off: bool) -> Result<Vec<Grid>, String> {
+/// Options not given keep that grid's, or the defaults for a new one. With them, the steps a change
+/// of that grid's type cleared, for a notice ([`cleared_steps`], #4067).
+pub(in crate::cmd::layout) fn grids_changed(
+    kind: &ElementKind,
+    p: &Value,
+    off: bool,
+) -> Result<(Vec<Grid>, Option<crate::notice_text::NoticeText>), String> {
     let mut list: Vec<Grid> = kind.grid_list().cloned().collect();
+    let mut cleared = None;
     let index = match p.get("index").filter(|v| !v.is_null()) {
         None => 0,
         // Saturates: a plain cast would wrap a huge index into range on wasm32.
@@ -1426,13 +1436,15 @@ pub(in crate::cmd::layout) fn grids_changed(kind: &ElementKind, p: &Value, off: 
             list.remove(index);
         }
     } else if let Some(g) = list.get_mut(index) {
-        *g = grid_params(p, g.clone())?;
+        let changed = grid_params(p, g.clone())?;
+        cleared = cleared_steps(p, g, &changed);
+        *g = changed;
     } else if index == list.len() {
         list.push(grid_params(p, Grid::default())?);
     } else {
         return Err(format!("this frame's next grid is \"index\" {}", list.len()));
     }
-    Ok(list)
+    Ok((list, cleared))
 }
 
 /// Keys read by `layout.addElement` for a grid (#2890).
