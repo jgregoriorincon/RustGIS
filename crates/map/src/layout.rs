@@ -727,8 +727,10 @@ impl Layout {
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
         let (w, h) = (element_side(w), element_side(h));
+        // Read once, as a run of same-named adds tries as many numbers as there are elements.
+        let taken: std::collections::HashSet<String> = self.elements.iter().map(|e| e.name.to_ascii_lowercase()).collect();
         // Kept within the length a load keeps.
-        let name = numbered_within(&name.into(), 200, |n| self.named(n).next().is_some());
+        let name = numbered_within(&name.into(), 200, |n| taken.contains(&n.to_ascii_lowercase()));
         self.elements.push(Element {
             id,
             name,
