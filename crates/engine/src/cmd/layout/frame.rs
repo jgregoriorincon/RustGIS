@@ -532,6 +532,7 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
 /// An element key overrides frame even when null, using frame_of's existing fallback semantics.
 pub(in crate::cmd::layout) fn zoom_frame(l: &Layout, p: &Value) -> Result<u32, String> {
     match p.get("element") {
+        Some(Value::String(name)) => frame_of(l, &json!({"frame": element_named(l, name)?})),
         Some(_) => frame_of(l, &json!({"frame":p.get("element")})),
         None => frame_of(l, p),
     }

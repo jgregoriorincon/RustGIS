@@ -702,15 +702,30 @@ impl Layout {
         }
     }
 
-    /// Adds an element and returns its id.
+    /// The ids of the elements named `name`, whatever its case: one, but for a project saved
+    /// before names were each element's own.
+    pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u32> + 'a {
+        self.elements.iter().filter(move |e| e.name.eq_ignore_ascii_case(name)).map(|e| e.id)
+    }
+
+    /// Adds an element and returns its id. A name another element has is numbered.
     pub fn add(&mut self, name: impl Into<String>, (x, y, w, h): (f64, f64, f64, f64), kind: ElementKind) -> u32 {
         let id = self.next_id.max(self.elements.iter().map(|e| e.id).max().unwrap_or(0).saturating_add(1));
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
         let (w, h) = (element_side(w), element_side(h));
+        let base: String = name.into();
+        let mut name = base.clone();
+        let mut k = 1u64;
+        while self.named(&name).next().is_some() {
+            k += 1;
+            let number = format!(" {k}");
+            // Kept within the length a load keeps.
+            name = base.chars().take(200usize.saturating_sub(number.len())).chain(number.chars()).collect();
+        }
         self.elements.push(Element {
             id,
-            name: name.into(),
+            name,
             x,
             y,
             w,
