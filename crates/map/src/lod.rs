@@ -93,8 +93,9 @@ pub(crate) struct Display {
     pub geometries: Vec<Option<Geometry>>,
     pub extents: Vec<rustgis_geom::Extent>,
     /// Each row's label point from its exact geometry on the map, worked out by the first frame
-    /// that places its label and kept for the next (#4387). Made on first use; for a polygon
-    /// layer its room is counted in `bytes` from the start.
+    /// that places its label and kept for the next (#4387). Made on first use, and only where
+    /// `label_room` counted their room in `bytes`: a polygon layer held in longitude/latitude with
+    /// labels on, and not whole-layer.
     pub label_points: std::sync::OnceLock<Box<[LabelPoint]>>,
     /// Whether the room for `label_points` was counted in `bytes`: only then may they be made.
     pub label_room: bool,

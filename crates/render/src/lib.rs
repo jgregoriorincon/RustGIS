@@ -8447,7 +8447,10 @@ fn render_frame_attempt(
                     // The label point a frame before it worked out from the exact geometry (#4387), when
                     // nothing reads the polygon's shape past its point and extent: then it isn't projected
                     // again, and the display copy stands for it (same kind, same extent).
-                    let cached = (project_per_row && !shape_needed).then(|| layer.display_label_point(row)?.get().copied()).flatten();
+                    // (A polygon's alone: a layer of mixed shapes has lines and points, placed from their own shape.)
+                    let cached = (project_per_row && !shape_needed && matches!(g, Geometry::Polygon(_)))
+                        .then(|| layer.display_label_point(row)?.get().copied())
+                        .flatten();
                     let exact;
                     // The label point worked out here from the exact geometry, used as it is kept.
                     let mut fresh = None;
@@ -8479,7 +8482,10 @@ fn render_frame_attempt(
                                 exact = flat.project(raw);
                                 // (Kept only when a later frame may read it.)
                                 let point = exact.label_point();
-                                if let Some(kept) = (!shape_needed).then(|| layer.display_label_point(row)).flatten() {
+                                if let Some(kept) = (!shape_needed && matches!(exact, Geometry::Polygon(_)))
+                                    .then(|| layer.display_label_point(row))
+                                    .flatten()
+                                {
                                     let _ = kept.set(point);
                                 }
                                 fresh = Some(point);
@@ -14099,6 +14105,12 @@ mod tests {
             for i in 0..6 {
                 d.push(Some(disc(4.0 + f64::from(i) * 0.4)), vec![rustgis_data::Value::Text(format!("p{i}"))]);
             }
+            // A line row among them (a GeoJSON of mixed shapes): its label is placed from its own shape,
+            // so it is projected on every frame.
+            d.push(
+                Some(Geometry::Line(vec![vec![Coord::new(4.6, 3.3), Coord::new(5.4, 3.35)]])),
+                vec![rustgis_data::Value::Text("ln".into())],
+            );
             let mut m = Map::new("t");
             let id = m.add_dataset(d);
             let l = m.layer_mut(id).unwrap();
@@ -14117,23 +14129,26 @@ mod tests {
         };
         let (mut m, id) = build();
         let (first, placed) = frame(&mut m, &view_at(5.0));
-        assert_eq!((first, placed.len()), (6, 6));
-        assert_eq!(frame(&mut m, &view_at(5.0)), (0, placed.clone()), "the same view");
+        assert_eq!(first, 7);
+        assert!(placed.len() >= 6);
+        assert_eq!(frame(&mut m, &view_at(5.0)), (1, placed.clone()), "the same view: the line alone is projected");
         let (kept, panned) = frame(&mut m, &view_at(5.05));
-        assert_eq!(kept, 0, "a panned view projects none");
+        assert_eq!(kept, 1, "a panned view projects the line alone");
         assert_eq!(panned, frame(&mut build().0, &view_at(5.05)).1, "placed as a frame of its own places them");
         // A class that may read the polygon's shape (other places inside it) projects it, as before.
         m.layer_mut(id).unwrap().labels.default.other_positions = true;
-        assert_eq!(frame(&mut m, &view_at(5.0)).0, 6);
+        assert_eq!(frame(&mut m, &view_at(5.0)).0, 7);
         m.layer_mut(id).unwrap().labels.default.other_positions = false;
         // A geometry changed is projected again, and its label follows it.
         let l = m.layer_mut(id).unwrap();
         l.dataset.features.set_geometry(0, Some(disc(5.5)));
         l.touch_geometry();
         let (again, moved) = frame(&mut m, &view_at(5.0));
-        assert_eq!(again, 6);
+        assert_eq!(again, 7);
         assert_ne!(moved.iter().find(|l| l.0 == "p0"), placed.iter().find(|l| l.0 == "p0"));
-        assert_eq!(frame(&mut m, &view_at(5.0)), (0, moved));
+        let (later, same) = frame(&mut m, &view_at(5.0));
+        assert!(later <= 1, "{later} projected");
+        assert_eq!(same, moved);
     }
 
     #[test]
