@@ -39,6 +39,24 @@ pub fn is_photo_name(name: &str) -> bool {
     lower.ends_with(".jpg") || lower.ends_with(".jpeg")
 }
 
+/// How much of a JPEG's start is looked at for a GPS position, so a file added by path and its bytes
+/// agree. A position past it isn't found: the JPEG opens as a scan, which says its position wasn't used.
+pub const EXIF_WINDOW: usize = 1 << 20;
+
+/// Whether a JPEG's EXIF, within [`EXIF_WINDOW`], holds a GPS position: a photo to map, not a picture to place.
+pub fn has_position(bytes: &[u8]) -> bool {
+    read_exif(bytes.get(..EXIF_WINDOW).unwrap_or(bytes)).is_some_and(|x| x.position.is_some())
+}
+
+/// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read is not
+/// said to lack one, so it fails as it always has. Reads only the start, where the EXIF is.
+pub fn file_lacks_position(path: &str) -> bool {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(EXIF_WINDOW as u64).read_to_end(&mut head));
+    read.is_ok() && !has_position(&head)
+}
+
 /// The EXIF block (a TIFF header and its IFDs) of a JPEG, if it has one.
 fn exif_block(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.get(..2)? != [0xFF, 0xD8] {

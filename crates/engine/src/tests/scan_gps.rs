@@ -40,3 +40,38 @@ fn a_geotagged_jpeg_added_as_a_scan_says_so_also_when_the_project_is_reopened() 
     s.run("layer.addData", &json!({"path": path})).unwrap();
     assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
 }
+
+/// #4857: a JPEG with no GPS position opens as a scan, as an untagged PNG does; one with a position stays a photo.
+#[test]
+fn a_jpeg_without_a_gps_position_opens_as_a_scan_and_one_with_a_position_stays_a_photo() {
+    let dir = Dir::new("jpeg-no-gps");
+    // 0, 0 is what a camera writes before it has a fix: no position.
+    let nofix = rustgis_data::photo::example(true, (0.0, "N"), (0.0, "E"));
+    let tagged = rustgis_data::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
+    let (a, b) = (dir.0.join("map.jpg"), dir.0.join("camera.jpg"));
+    std::fs::write(&a, &nofix).unwrap();
+    std::fs::write(&b, &tagged).unwrap();
+
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": a.display().to_string()})).unwrap();
+    let layer = s.map().layers.last().unwrap();
+    let raster = layer.raster.as_ref().expect("a scan is a raster layer");
+    assert!(raster.data.as_ref().is_some_and(|d| !d.georeferenced), "marked not georeferenced");
+    assert!(s.map().layer_by_name("Photos").is_none());
+
+    s.run("layer.addData", &json!({"path": b.display().to_string()})).unwrap();
+    assert!(s.map().layer_by_name("Photos").is_some_and(|l| rustgis_data::photo::is_photo_layer(&l.dataset)));
+
+    // Uploaded bytes decide the same way.
+    let up = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "map.jpg", "data": up(&nofix)})).unwrap();
+    assert!(s.map().layer_by_name("map").is_some_and(|l| l.raster.is_some()), "the upload is a raster named after its file");
+    assert!(s.map().layer_by_name("Photos").is_none());
+    s.run("layer.addDataBytes", &json!({"fileName": "camera.jpg", "data": up(&tagged)})).unwrap();
+    assert!(s.map().layer_by_name("Photos").is_some());
+
+    // A file that can't be read fails as it always has, not as a scan.
+    let mut s = Session::new(Project::default());
+    assert!(s.run("layer.addData", &json!({"path": dir.0.join("missing.jpg").display().to_string()})).is_err());
+}
