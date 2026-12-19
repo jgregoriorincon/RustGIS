@@ -249,7 +249,7 @@ A picture's EXIF held a GPS position that was not used, or one that could not be
 
 **Where you see it:** adding a geotagged JPEG with `"as": "scan"`, adding a JPEG whose GPS position can't be read (out of range, or past what the photo reader accepts) so that it opens as a picture without coordinates, and opening a project that holds it.
 
-**What to do:** To see where it was taken, add it without "as": "scan" and with no world file placing it, as a point in the photo layer; to place the picture itself, georeference it.
+**What to do:** To see where it was taken, add it without "as": "scan" and with no world file placing it, as a point in the photo layer (not when its position could not be read); to place the picture itself, georeference it.
 
 ### `dropped.over-limit` { #dropped.over-limit }
 

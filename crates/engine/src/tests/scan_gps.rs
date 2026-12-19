@@ -144,3 +144,25 @@ fn a_file_that_is_not_a_jpeg_under_a_jpg_name_is_not_taken_for_a_scan() {
     assert!(error.contains("1 photo left out") && error.contains("no EXIF"), "{error}");
     assert!(s.map().layers.is_empty(), "no scan from bytes");
 }
+
+/// #4857: a JPEG whose GPS coordinates are out of range opens as a scan and says its position could not be read,
+/// by path and as uploaded bytes.
+#[test]
+fn a_jpeg_with_an_out_of_range_position_opens_as_a_scan_and_says_so() {
+    let dir = Dir::new("jpeg-bad-gps");
+    let bad = rustgis_data::photo::example(true, (95.0, "N"), (11.885_126, "E"));
+    let path = dir.0.join("bad.jpg");
+    std::fs::write(&path, &bad).unwrap();
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    assert!(s.map().layers.last().unwrap().raster.is_some() && s.map().layer_by_name("Photos").is_none());
+
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let data = base64::engine::general_purpose::STANDARD.encode(&bad);
+    s.run("layer.addDataBytes", &json!({"fileName": "bad.jpg", "data": data})).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    assert!(s.map().layer_by_name("bad").is_some_and(|l| l.raster.is_some()) && s.map().layer_by_name("Photos").is_none());
+}

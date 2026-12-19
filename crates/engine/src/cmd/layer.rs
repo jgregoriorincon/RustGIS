@@ -3388,8 +3388,8 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     // `"as": "scan"` opens a TIFF, PNG or JPEG as a picture with no coordinates, a photo too. A
     // JPEG with no GPS position (and no world file) is one already, as an untagged PNG is (#4857).
     let scan = super::raster::wants_scan(p, path)? || jpeg_without_position(path);
-    // A photo: a point in the photo layer, for a JPEG with a GPS position (one that can't be read
-    // is named and left out). A JPEG with a world file beside it (`.jgw`) is a picture placed by
+    // A photo: a point in the photo layer, for a JPEG with a GPS position (one with none, or none
+    // that can be read, is a scan above, the second said). A JPEG with a world file beside it (`.jgw`) is a picture placed by
     // it, a raster (#2075).
     let photo = !scan && rustgis_data::photo::is_photo_name(path) && !rustgis_data::raster::world::places(Path::new(path));
     // `"scaled"` is for a raster's bands; a Zarr store's are scaled as its attributes say, always.

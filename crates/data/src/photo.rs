@@ -300,7 +300,7 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
                 x.position = Some((lon, lat));
             }
         }
-        // Coordinates written but no position out of them (and no fix is no coordinates): a GPS block with only its version has none to read.
+        // Coordinates written that give no position, a 0, 0 no-fix aside: a GPS block with only its version has none to read.
         x.gps_unreadable |= (find(&es, 0x0002).is_some() || find(&es, 0x0004).is_some()) && x.position.is_none() && !no_fix;
         x.altitude = find(&es, 0x0006).and_then(|e| t.rational(e, 0)).map(|a| {
             let below = find(&es, 0x0005).and_then(|e| t.short(e)) == Some(1);

@@ -2664,7 +2664,7 @@ fn unused_gps(exif: &[u8]) -> Option<crate::loss::Note> {
 fn unreadable_gps() -> crate::loss::Note {
     crate::loss::Note::loss(
         crate::loss::LossCode::DroppedPhotoPosition,
-        "its GPS position could not be read, so it wasn't used to place it: a picture read without coordinates takes none from its EXIF"
+        "its GPS position, if it has one, could not be read, so it wasn't used to place it: a picture read without coordinates takes none from its EXIF"
             .to_string(),
     )
 }
