@@ -4845,21 +4845,27 @@ mod scan_tests {
         );
     }
 
-    /// A JPEG whose EXIF block is damaged still opens, with no GPS notice: the decoder hands the
-    /// block over unread.
+    /// A JPEG whose EXIF block is damaged still opens: the decoder hands the block over unread. One that
+    /// isn't a TIFF at all, or points at a GPS block it can't follow, says its position could not be
+    /// read (#4857); one with no GPS in it says nothing.
     #[test]
     fn a_jpeg_with_a_damaged_exif_still_opens() {
         let clean = encode(picture(16, 9, false), image::ImageFormat::Jpeg);
         let tagged = crate::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
         let at = tagged.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
-        for (name, block) in
-            [("junk", &b"not a TIFF at all"[..]), ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..]), ("cut", &tagged[at..at + 12])]
-        {
+        // A GPS pointer (tag 0x8825) of a type that isn't an offset.
+        let bad_pointer = b"II*\0\x08\0\0\0\x01\0\x25\x88\x03\0\x01\0\0\0\0\0\0\0";
+        for (name, block, said) in [
+            ("junk", &b"not a TIFF at all"[..], 1),
+            ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..], 0),
+            ("cut", &tagged[at..at + 12], 0),
+            ("pointer", &bad_pointer[..], 1),
+        ] {
             let len = u16::try_from(block.len() + 8).unwrap().to_be_bytes();
             let jpeg = [&clean[..2], &[0xFF, 0xE1], &len, b"Exif\0\0", block, &clean[2..]].concat();
             let r = read_bytes("d.jpg", &jpeg).unwrap();
             assert_eq!((r.width, r.height), (16, 9), "{name}");
-            assert_eq!(gps_notes(&r), Vec::<String>::new(), "{name}");
+            assert_eq!(gps_notes(&r).len(), said, "{name}");
         }
     }
 

@@ -79,7 +79,8 @@ pub fn file_lacks_position(path: &str) -> bool {
 /// segment, a file cut short). A source that isn't a JPEG, or can't be read, is not said to be.
 pub(crate) fn position_unreadable<R: std::io::BufRead + std::io::Seek>(source: R) -> bool {
     match exif_block_of(source) {
-        Ok(Walk::Exif(b)) => read_exif_block(&b).is_some_and(|x| x.gps_unreadable),
+        // An EXIF block that doesn't parse may hold a position as well as not.
+        Ok(Walk::Exif(b)) => read_exif_block(&b).is_none_or(|x| x.gps_unreadable),
         Ok(Walk::NoExif) => false,
         Ok(Walk::GaveUp) => true,
         Err(e) => e.kind() == std::io::ErrorKind::UnexpectedEof,
@@ -279,6 +280,8 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
     if x.time.is_none() {
         x.time = find(&ifd0, 0x0132).and_then(|e| t.ascii(e)).and_then(tidy);
     }
+    // A pointer to the GPS block that can't be followed leaves a position that may be there unread.
+    x.gps_unreadable = find(&ifd0, 0x8825).is_some() && t.pointer(&ifd0, 0x8825).is_none();
     if let Some(gps) = t.pointer(&ifd0, 0x8825) {
         let es = t.entries(gps);
         let dms = |tag: u16| {
@@ -298,7 +301,7 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
             }
         }
         // Coordinates written but no position out of them (and no fix is no coordinates): a GPS block with only its version has none to read.
-        x.gps_unreadable = (find(&es, 0x0002).is_some() || find(&es, 0x0004).is_some()) && x.position.is_none() && !no_fix;
+        x.gps_unreadable |= (find(&es, 0x0002).is_some() || find(&es, 0x0004).is_some()) && x.position.is_none() && !no_fix;
         x.altitude = find(&es, 0x0006).and_then(|e| t.rational(e, 0)).map(|a| {
             let below = find(&es, 0x0005).and_then(|e| t.short(e)) == Some(1);
             if below { -a } else { a }
