@@ -48,10 +48,16 @@ pub fn has_position(bytes: &[u8]) -> bool {
     read_exif(bytes.get(..EXIF_WINDOW).unwrap_or(bytes)).is_some_and(|x| x.position.is_some())
 }
 
-/// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read is not
-/// said to lack one, so it fails as it always has. Reads only the start, where the EXIF is.
+/// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read, isn't
+/// a regular file (a FIFO would block the open) or is one the run isn't admitted to
+/// ([`crate::open_guard::check`]) is not said to lack one, so it fails as it always has, where the
+/// guarded read refuses it. Reads only the start, where the EXIF is.
 pub fn file_lacks_position(path: &str) -> bool {
     use std::io::Read as _;
+    let path = std::path::Path::new(path);
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) || crate::open_guard::check(path).is_err() {
+        return false;
+    }
     let mut head = Vec::new();
     let read = std::fs::File::open(path).and_then(|f| f.take(EXIF_WINDOW as u64).read_to_end(&mut head));
     read.is_ok() && !has_position(&head)
