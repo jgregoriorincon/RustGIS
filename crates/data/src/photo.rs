@@ -46,14 +46,14 @@ pub fn has_position(bytes: &[u8]) -> bool {
     read_exif(bytes).is_some_and(|x| x.position.is_some())
 }
 
-/// Whether `bytes` are a JPEG (by its start, not its name) that holds no GPS position: a picture to
+/// Whether `bytes` are a JPEG (by its start, not its name; a world file is not one's to see) that holds no GPS position: a picture to
 /// place. Anything else, a GeoTIFF under a `.jpg` name for one, is not said to lack one, so it keeps
 /// the route it had, where it is refused by name.
 pub fn jpeg_lacks_position(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8]) && !has_position(bytes)
 }
 
-/// [`jpeg_lacks_position`] for the file at `path`. A file that can't be read, isn't a regular file
+/// [`jpeg_lacks_position`] for the file at `path`; the name and a world file beside it are the caller's to check. A file that can't be read, isn't a regular file
 /// (a FIFO would block the open) or is one the run isn't admitted to ([`crate::open_guard::check`])
 /// is not said to lack one either, so it fails as it always has, where the guarded read refuses it.
 /// It walks the segments as [`read_exif`] does and stops at the EXIF, so it reads a few KB wherever
@@ -181,6 +181,12 @@ impl<'a> Tiff<'a> {
         Some(if self.le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
     }
 
+    /// Whether the IFD at `offset` can be read in full: its count, and the entries it counts (up to [`MAX_ENTRIES`]), lie in the block.
+    fn complete(&self, offset: usize) -> bool {
+        let Some(n) = self.u16(offset) else { return false };
+        offset.checked_add(2).and_then(|e| e.checked_add(usize::from(n).min(MAX_ENTRIES) * 12)).is_some_and(|end| end <= self.b.len())
+    }
+
     /// An IFD's entries at `offset`: (tag, type, count, where the value is).
     fn entries(&self, offset: usize) -> Vec<Entry> {
         let Some(n) = self.u16(offset) else { return Vec::new() };
@@ -266,7 +272,8 @@ pub fn read_exif(bytes: &[u8]) -> Option<Exif> {
 /// What an EXIF block (a TIFF structure, after its `Exif` mark) says.
 pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
     let t = Tiff::new(block)?;
-    let ifd0 = t.entries(usize::try_from(t.u32(4)?).ok()?);
+    let ifd0_at = usize::try_from(t.u32(4)?).ok()?;
+    let ifd0 = t.entries(ifd0_at);
     let mut x = Exif { orientation: 1, ..Exif::default() };
     x.make = find(&ifd0, 0x010F).and_then(|e| t.ascii(e));
     x.model = find(&ifd0, 0x0110).and_then(|e| t.ascii(e));
@@ -280,10 +287,11 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
     if x.time.is_none() {
         x.time = find(&ifd0, 0x0132).and_then(|e| t.ascii(e)).and_then(tidy);
     }
-    // A pointer to the GPS block that can't be followed leaves a position that may be there unread.
-    x.gps_unreadable = find(&ifd0, 0x8825).is_some() && t.pointer(&ifd0, 0x8825).is_none();
+    // An IFD0 that can't be read in full, or a pointer to the GPS block that can't be followed, leaves a position that may be there unread.
+    x.gps_unreadable = !t.complete(ifd0_at) || (find(&ifd0, 0x8825).is_some() && t.pointer(&ifd0, 0x8825).is_none());
     if let Some(gps) = t.pointer(&ifd0, 0x8825) {
         let es = t.entries(gps);
+        x.gps_unreadable |= !t.complete(gps);
         let dms = |tag: u16| {
             let e = find(&es, tag)?;
             let (d, m, s) = (t.rational(e, 0)?, t.rational(e, 1).unwrap_or(0.0), t.rational(e, 2).unwrap_or(0.0));

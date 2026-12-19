@@ -4847,7 +4847,7 @@ mod scan_tests {
 
     /// A JPEG whose EXIF block is damaged still opens: the decoder hands the block over unread. One that
     /// isn't a TIFF at all, or points at a GPS block it can't follow, says its position could not be
-    /// read (#4857); one with no GPS in it says nothing.
+    /// read (#4857); one whose directories lie past the block says it too.
     #[test]
     fn a_jpeg_with_a_damaged_exif_still_opens() {
         let clean = encode(picture(16, 9, false), image::ImageFormat::Jpeg);
@@ -4857,8 +4857,8 @@ mod scan_tests {
         let bad_pointer = b"II*\0\x08\0\0\0\x01\0\x25\x88\x03\0\x01\0\0\0\0\0\0\0";
         for (name, block, said) in [
             ("junk", &b"not a TIFF at all"[..], 1),
-            ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..], 0),
-            ("cut", &tagged[at..at + 12], 0),
+            ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..], 1),
+            ("cut", &tagged[at..at + 12], 1),
             ("pointer", &bad_pointer[..], 1),
         ] {
             let len = u16::try_from(block.len() + 8).unwrap().to_be_bytes();
