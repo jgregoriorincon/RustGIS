@@ -31,7 +31,7 @@ pub struct Exif {
     pub model: Option<String>,
     /// How the picture is turned (EXIF orientation 1–8).
     pub orientation: u16,
-    /// Its GPS block holds coordinates that give no position (out of range, or malformed), other than the 0, 0 of a camera with no fix.
+    /// Its EXIF holds a GPS position that can't be read: coordinates that give none (out of range, or malformed), or a GPS pointer that can't be followed. A 0, 0 fix (a camera with no fix) is not one.
     pub gps_unreadable: bool,
 }
 
