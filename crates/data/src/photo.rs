@@ -39,19 +39,16 @@ pub fn is_photo_name(name: &str) -> bool {
     lower.ends_with(".jpg") || lower.ends_with(".jpeg")
 }
 
-/// How much of a JPEG's start is looked at for a GPS position, so a file added by path and its bytes
-/// agree. A position past it isn't found: the JPEG opens as a scan, which says its position wasn't used.
-pub const EXIF_WINDOW: usize = 1 << 20;
-
-/// Whether a JPEG's EXIF, within [`EXIF_WINDOW`], holds a GPS position: a photo to map, not a picture to place.
+/// Whether a JPEG's EXIF holds a GPS position: a photo to map, not a picture to place.
 pub fn has_position(bytes: &[u8]) -> bool {
-    read_exif(bytes.get(..EXIF_WINDOW).unwrap_or(bytes)).is_some_and(|x| x.position.is_some())
+    read_exif(bytes).is_some_and(|x| x.position.is_some())
 }
 
 /// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read, isn't
 /// a regular file (a FIFO would block the open) or is one the run isn't admitted to
 /// ([`crate::open_guard::check`]) is not said to lack one, so it fails as it always has, where the
-/// guarded read refuses it. Reads only the start, where the EXIF is.
+/// guarded read refuses it. Reads as much as the photo reader does ([`MAX_BYTES`]), so the two agree on
+/// where a position may lie. The regular-file test and the open are two steps, as in `world::places`.
 pub fn file_lacks_position(path: &str) -> bool {
     use std::io::Read as _;
     let path = std::path::Path::new(path);
@@ -59,7 +56,7 @@ pub fn file_lacks_position(path: &str) -> bool {
         return false;
     }
     let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(EXIF_WINDOW as u64).read_to_end(&mut head));
+    let read = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES as u64).read_to_end(&mut head));
     read.is_ok() && !has_position(&head)
 }
 

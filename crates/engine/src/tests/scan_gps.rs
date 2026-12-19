@@ -53,7 +53,9 @@ fn a_jpeg_without_a_gps_position_opens_as_a_scan_and_one_with_a_position_stays_a
     std::fs::write(&b, &tagged).unwrap();
 
     let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": a.display().to_string()})).unwrap();
+    assert_eq!(said(&s, mark), 0, "a clean scan says nothing: {:?}", s.notices_since(mark));
     let layer = s.map().layers.last().unwrap();
     let raster = layer.raster.as_ref().expect("a scan is a raster layer");
     assert!(raster.data.as_ref().is_some_and(|d| !d.georeferenced), "marked not georeferenced");
@@ -65,7 +67,9 @@ fn a_jpeg_without_a_gps_position_opens_as_a_scan_and_one_with_a_position_stays_a
     // Uploaded bytes decide the same way.
     let up = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
     s.run("layer.addDataBytes", &json!({"fileName": "map.jpg", "data": up(&nofix)})).unwrap();
+    assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
     assert!(s.map().layer_by_name("map").is_some_and(|l| l.raster.is_some()), "the upload is a raster named after its file");
     assert!(s.map().layer_by_name("Photos").is_none());
     s.run("layer.addDataBytes", &json!({"fileName": "camera.jpg", "data": up(&tagged)})).unwrap();
@@ -76,29 +80,28 @@ fn a_jpeg_without_a_gps_position_opens_as_a_scan_and_one_with_a_position_stays_a
     assert!(s.run("layer.addData", &json!({"path": dir.0.join("missing.jpg").display().to_string()})).is_err());
 }
 
-/// #4857: a position past the first MiB isn't seen by the routing, so the file opens as a scan, and says its position wasn't used,
+/// #4857: a position far into the file (past a MiB of fill) is still found, so the file stays a photo, as `layer.addPhotos` maps it,
 /// by path and by bytes alike.
 #[test]
-fn a_jpeg_with_its_position_past_the_exif_window_opens_as_a_scan_and_says_so() {
+fn a_jpeg_with_its_position_far_into_the_file_stays_a_photo() {
     let dir = Dir::new("jpeg-far-gps");
     let tagged = rustgis_data::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
-    let far = [&tagged[..2], &vec![0xFF; rustgis_data::photo::EXIF_WINDOW + 16][..], &tagged[2..]].concat();
+    let far = [&tagged[..2], &vec![0xFF; (1 << 20) + 16][..], &tagged[2..]].concat();
     let file = dir.0.join("far.jpg");
     std::fs::write(&file, &far).unwrap();
 
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": file.display().to_string()})).unwrap();
-    assert!(s.map().layer_by_name("far").is_some_and(|l| l.raster.is_some()), "a scan, not a photo");
-    assert!(s.map().layer_by_name("Photos").is_none());
-    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    assert!(s.map().layer_by_name("Photos").is_some_and(|l| rustgis_data::photo::is_photo_layer(&l.dataset)), "a photo, not a scan");
+    assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
 
     let data = base64::engine::general_purpose::STANDARD.encode(&far);
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     s.run("layer.addDataBytes", &json!({"fileName": "far.jpg", "data": data})).unwrap();
-    assert!(s.map().layer_by_name("far").is_some_and(|l| l.raster.is_some()));
-    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    assert!(s.map().layer_by_name("Photos").is_some_and(|l| rustgis_data::photo::is_photo_layer(&l.dataset)));
+    assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
 }
 
 /// #4857: a JPEG fetched by address decides as an upload does.
