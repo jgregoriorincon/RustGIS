@@ -47,17 +47,66 @@ pub fn has_position(bytes: &[u8]) -> bool {
 /// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read, isn't
 /// a regular file (a FIFO would block the open) or is one the run isn't admitted to
 /// ([`crate::open_guard::check`]) is not said to lack one, so it fails as it always has, where the
-/// guarded read refuses it. Reads as much as the photo reader does ([`MAX_BYTES`]), so the two agree on
-/// where a position may lie. The regular-file test and the open are two steps, as in `world::places`.
+/// guarded read refuses it. It walks the segments as [`exif_block`] does and stops at the EXIF, so it
+/// reads a few KB wherever the EXIF lies and answers as [`has_position`] does on the whole file. The
+/// regular-file test and the open are two steps, as in `world::places`.
 pub fn file_lacks_position(path: &str) -> bool {
-    use std::io::Read as _;
     let path = std::path::Path::new(path);
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) || crate::open_guard::check(path).is_err() {
         return false;
     }
-    let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES as u64).read_to_end(&mut head));
-    read.is_ok() && !has_position(&head)
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    match exif_block_of(std::io::BufReader::with_capacity(8 << 10, file)) {
+        Ok(block) => !block.and_then(|b| read_exif_block(&b)).is_some_and(|x| x.position.is_some()),
+        // A file cut short has no EXIF to find, as in [`exif_block`]; any other failure isn't an answer.
+        Err(e) => e.kind() == std::io::ErrorKind::UnexpectedEof,
+    }
+}
+
+/// [`exif_block`] over a file read as it goes: the EXIF block's bytes, or none.
+fn exif_block_of<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<Option<Vec<u8>>> {
+    let mut one = [0u8; 1];
+    let mut two = [0u8; 2];
+    r.read_exact(&mut two)?;
+    if two != [0xFF, 0xD8] {
+        return Ok(None);
+    }
+    for _ in 0..MAX_SEGMENTS {
+        r.read_exact(&mut one)?;
+        if one[0] != 0xFF {
+            return Ok(None);
+        }
+        // Fill bytes before a marker.
+        let marker = loop {
+            r.read_exact(&mut one)?;
+            if one[0] != 0xFF {
+                break one[0];
+            }
+        };
+        // Start of scan, or end of image: no EXIF before the picture.
+        if marker == 0xDA || marker == 0xD9 {
+            return Ok(None);
+        }
+        // Markers without a length.
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        r.read_exact(&mut two)?;
+        let len = usize::from(u16::from_be_bytes(two));
+        if len < 2 {
+            return Ok(None);
+        }
+        if marker == 0xE1 {
+            let mut body = vec![0u8; len - 2];
+            r.read_exact(&mut body)?;
+            if body.starts_with(b"Exif\0\0") {
+                return Ok(Some(body.split_off(6)));
+            }
+        } else {
+            r.seek(std::io::SeekFrom::Current(i64::try_from(len - 2).unwrap_or(0)))?;
+        }
+    }
+    Ok(None)
 }
 
 /// The EXIF block (a TIFF header and its IFDs) of a JPEG, if it has one.
@@ -527,6 +576,37 @@ mod tests {
         let x = read_exif(&example(true, (33.9, "S"), (151.2, "W"))).unwrap();
         let (lon, lat) = x.position.unwrap();
         assert!(lat < 0.0 && lon < 0.0);
+    }
+
+    /// #4857: the check by path, which reads only up to the EXIF, answers as `has_position` does on the whole file.
+    #[test]
+    fn the_check_by_path_agrees_with_the_whole_file() {
+        let dir = std::env::temp_dir().join(format!("rustgis-photo-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tagged = example(true, (43.467_157, "N"), (11.885_126, "E"));
+        let nofix = example(true, (0.0, "N"), (0.0, "E"));
+        let after = |lead: Vec<u8>| [&tagged[..2], &lead, &tagged[2..]].concat();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("tagged", tagged.clone()),
+            ("nofix", nofix),
+            ("far", after(vec![0xFF; (1 << 20) + 16])),
+            ("segments", after([0xFF, 0xE2, 0x00, 0x04, 0, 0].repeat(300))),
+            ("few-segments", after([0xFF, 0xE2, 0x00, 0x04, 0, 0].repeat(20))),
+            ("cut", tagged[..20].to_vec()),
+            ("empty", Vec::new()),
+            ("no-exif", b"\xFF\xD8\xFF\xD9".to_vec()),
+            ("not-a-jpeg", b"hello".to_vec()),
+        ];
+        for (name, bytes) in &cases {
+            let path = dir.join(format!("{name}.jpg"));
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(file_lacks_position(&path.display().to_string()), !has_position(bytes), "{name}");
+        }
+        // A position far into the file or behind a few segments is found; 300 segments is more than the walk looks at.
+        let has = |name: &str| has_position(&cases.iter().find(|(n, _)| *n == name).unwrap().1);
+        assert!(has("tagged") && has("far") && has("few-segments"));
+        assert!(!has("nofix") && !has("segments") && !has("cut") && !has("empty"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
