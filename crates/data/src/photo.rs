@@ -55,7 +55,8 @@ pub fn jpeg_lacks_position(bytes: &[u8]) -> bool {
 /// (a FIFO would block the open) or is one the run isn't admitted to ([`crate::open_guard::check`])
 /// is not said to lack one either, so it fails as it always has, where the guarded read refuses it.
 /// It walks the segments as [`read_exif`] does and stops at the EXIF, so it reads a few KB wherever
-/// the EXIF lies. The regular-file test and the open are two steps, as in `world::places`.
+/// the EXIF lies, plus any run of fill bytes before a marker (up to [`MAX_BYTES`], a buffer at a
+/// time). The regular-file test and the open are two steps, as in `world::places`.
 pub fn file_lacks_position(path: &str) -> bool {
     let path = std::path::Path::new(path);
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) || crate::open_guard::check(path).is_err() {
@@ -71,7 +72,7 @@ pub fn file_lacks_position(path: &str) -> bool {
 
 /// The EXIF block (a TIFF header and its IFDs) of a JPEG read as it goes, if it has one. A file that
 /// doesn't start as a JPEG is `InvalidData`; one cut short is `UnexpectedEof`.
-fn exif_block_of<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<Option<Vec<u8>>> {
+fn exif_block_of<R: std::io::BufRead + std::io::Seek>(mut r: R) -> std::io::Result<Option<Vec<u8>>> {
     let mut one = [0u8; 1];
     let mut two = [0u8; 2];
     if r.read_exact(&mut two).is_err() || two != [0xFF, 0xD8] {
@@ -82,16 +83,23 @@ fn exif_block_of<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<
         if one[0] != 0xFF {
             return Ok(None);
         }
-        // Fill bytes before a marker, at most as many as a photo's bytes ([`MAX_BYTES`]).
+        // Fill bytes before a marker, at most as many as a photo's bytes ([`MAX_BYTES`]), skipped a buffer at a time.
         let mut fills = 0usize;
         let marker = loop {
-            r.read_exact(&mut one)?;
-            if one[0] != 0xFF {
-                break one[0];
+            let buffered = r.fill_buf()?;
+            if buffered.is_empty() {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
-            fills += 1;
+            let run = buffered.iter().take_while(|b| **b == 0xFF).count();
+            let more = run == buffered.len();
+            r.consume(run);
+            fills = fills.saturating_add(run);
             if fills > MAX_BYTES {
                 return Ok(None);
+            }
+            if !more {
+                r.read_exact(&mut one)?;
+                break one[0];
             }
         };
         // Start of scan, or end of image: no EXIF before the picture.

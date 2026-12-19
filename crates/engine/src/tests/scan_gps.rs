@@ -134,12 +134,13 @@ fn a_file_that_is_not_a_jpeg_under_a_jpg_name_is_not_taken_for_a_scan() {
     std::fs::write(&file, &tiff).unwrap();
 
     let mut s = Session::new(Project::default());
-    let _ = s.run("layer.addData", &json!({"path": file.display().to_string()}));
-    assert!(s.map().layers.iter().all(|l| l.raster.is_none()), "no scan from a path");
-    assert!(s.map().layers.is_empty(), "left out, as before");
+    let error = s.run("layer.addData", &json!({"path": file.display().to_string()})).unwrap_err();
+    assert!(error.contains("1 photo left out") && error.contains("no EXIF"), "{error}");
+    assert!(s.map().layers.is_empty(), "no scan from a path");
 
     let data = base64::engine::general_purpose::STANDARD.encode(&tiff);
     let mut s = Session::new(Project::default());
-    let _ = s.run("layer.addDataBytes", &json!({"fileName": "grid.jpg", "data": data}));
-    assert!(s.map().layers.iter().all(|l| l.raster.is_none()), "no scan from bytes");
+    let error = s.run("layer.addDataBytes", &json!({"fileName": "grid.jpg", "data": data})).unwrap_err();
+    assert!(error.contains("1 photo left out") && error.contains("no EXIF"), "{error}");
+    assert!(s.map().layers.is_empty(), "no scan from bytes");
 }
