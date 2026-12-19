@@ -44,12 +44,18 @@ pub fn has_position(bytes: &[u8]) -> bool {
     read_exif(bytes).is_some_and(|x| x.position.is_some())
 }
 
-/// Whether the JPEG at `path` was read and holds no GPS position. A file that can't be read, isn't
-/// a regular file (a FIFO would block the open) or is one the run isn't admitted to
-/// ([`crate::open_guard::check`]) is not said to lack one, so it fails as it always has, where the
-/// guarded read refuses it. It walks the segments as [`exif_block`] does and stops at the EXIF, so it
-/// reads a few KB wherever the EXIF lies and answers as [`has_position`] does on the whole file. The
-/// regular-file test and the open are two steps, as in `world::places`.
+/// Whether `bytes` are a JPEG (by its start, not its name) that holds no GPS position: a picture to
+/// place. Anything else, a GeoTIFF under a `.jpg` name for one, is not said to lack one, so it keeps
+/// the route it had, where it is refused by name.
+pub fn jpeg_lacks_position(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8]) && !has_position(bytes)
+}
+
+/// [`jpeg_lacks_position`] for the file at `path`. A file that can't be read, isn't a regular file
+/// (a FIFO would block the open) or is one the run isn't admitted to ([`crate::open_guard::check`])
+/// is not said to lack one either, so it fails as it always has, where the guarded read refuses it.
+/// It walks the segments as [`read_exif`] does and stops at the EXIF, so it reads a few KB wherever
+/// the EXIF lies. The regular-file test and the open are two steps, as in `world::places`.
 pub fn file_lacks_position(path: &str) -> bool {
     let path = std::path::Path::new(path);
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) || crate::open_guard::check(path).is_err() {
@@ -58,29 +64,34 @@ pub fn file_lacks_position(path: &str) -> bool {
     let Ok(file) = std::fs::File::open(path) else { return false };
     match exif_block_of(std::io::BufReader::with_capacity(8 << 10, file)) {
         Ok(block) => !block.and_then(|b| read_exif_block(&b)).is_some_and(|x| x.position.is_some()),
-        // A file cut short has no EXIF to find, as in [`exif_block`]; any other failure isn't an answer.
+        // A JPEG cut short has no EXIF to find; not a JPEG, or any other failure, isn't an answer.
         Err(e) => e.kind() == std::io::ErrorKind::UnexpectedEof,
     }
 }
 
-/// [`exif_block`] over a file read as it goes: the EXIF block's bytes, or none.
+/// The EXIF block (a TIFF header and its IFDs) of a JPEG read as it goes, if it has one. A file that
+/// doesn't start as a JPEG is `InvalidData`; one cut short is `UnexpectedEof`.
 fn exif_block_of<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<Option<Vec<u8>>> {
     let mut one = [0u8; 1];
     let mut two = [0u8; 2];
-    r.read_exact(&mut two)?;
-    if two != [0xFF, 0xD8] {
-        return Ok(None);
+    if r.read_exact(&mut two).is_err() || two != [0xFF, 0xD8] {
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
     for _ in 0..MAX_SEGMENTS {
         r.read_exact(&mut one)?;
         if one[0] != 0xFF {
             return Ok(None);
         }
-        // Fill bytes before a marker.
+        // Fill bytes before a marker, at most as many as a photo's bytes ([`MAX_BYTES`]).
+        let mut fills = 0usize;
         let marker = loop {
             r.read_exact(&mut one)?;
             if one[0] != 0xFF {
                 break one[0];
+            }
+            fills += 1;
+            if fills > MAX_BYTES {
+                return Ok(None);
             }
         };
         // Start of scan, or end of image: no EXIF before the picture.
@@ -92,59 +103,21 @@ fn exif_block_of<R: std::io::Read + std::io::Seek>(mut r: R) -> std::io::Result<
             continue;
         }
         r.read_exact(&mut two)?;
-        let len = usize::from(u16::from_be_bytes(two));
+        let len = u16::from_be_bytes(two);
         if len < 2 {
             return Ok(None);
         }
         if marker == 0xE1 {
-            let mut body = vec![0u8; len - 2];
+            let mut body = vec![0u8; usize::from(len) - 2];
             r.read_exact(&mut body)?;
             if body.starts_with(b"Exif\0\0") {
                 return Ok(Some(body.split_off(6)));
             }
         } else {
-            r.seek(std::io::SeekFrom::Current(i64::try_from(len - 2).unwrap_or(0)))?;
+            r.seek(std::io::SeekFrom::Current(i64::from(len) - 2))?;
         }
     }
     Ok(None)
-}
-
-/// The EXIF block (a TIFF header and its IFDs) of a JPEG, if it has one.
-fn exif_block(bytes: &[u8]) -> Option<&[u8]> {
-    if bytes.get(..2)? != [0xFF, 0xD8] {
-        return None;
-    }
-    let mut at = 2usize;
-    for _ in 0..MAX_SEGMENTS {
-        // Fill bytes before a marker.
-        while bytes.get(at) == Some(&0xFF) && bytes.get(at.checked_add(1)?) == Some(&0xFF) {
-            at = at.checked_add(1)?;
-        }
-        if bytes.get(at)? != &0xFF {
-            return None;
-        }
-        let marker = *bytes.get(at.checked_add(1)?)?;
-        // Start of scan, or end of image: no EXIF before the picture.
-        if marker == 0xDA || marker == 0xD9 {
-            return None;
-        }
-        // Markers without a length.
-        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            at = at.checked_add(2)?;
-            continue;
-        }
-        let len = usize::from(u16::from_be_bytes([*bytes.get(at.checked_add(2)?)?, *bytes.get(at.checked_add(3)?)?]));
-        if len < 2 {
-            return None;
-        }
-        let end = at.checked_add(2)?.checked_add(len)?;
-        let body = bytes.get(at.checked_add(4)?..end)?;
-        if marker == 0xE1 && body.starts_with(b"Exif\0\0") {
-            return body.get(6..);
-        }
-        at = end;
-    }
-    None
 }
 
 /// A TIFF block's byte order and bytes.
@@ -249,7 +222,7 @@ fn type_size(ty: u16) -> Option<usize> {
 
 /// What a JPEG's EXIF says; `None` when it has no EXIF.
 pub fn read_exif(bytes: &[u8]) -> Option<Exif> {
-    read_exif_block(exif_block(bytes)?)
+    read_exif_block(&exif_block_of(std::io::Cursor::new(bytes)).ok()??)
 }
 
 /// What an EXIF block (a TIFF structure, after its `Exif` mark) says.
@@ -600,12 +573,16 @@ mod tests {
         for (name, bytes) in &cases {
             let path = dir.join(format!("{name}.jpg"));
             std::fs::write(&path, bytes).unwrap();
-            assert_eq!(file_lacks_position(&path.display().to_string()), !has_position(bytes), "{name}");
+            assert_eq!(file_lacks_position(&path.display().to_string()), jpeg_lacks_position(bytes), "{name}");
         }
         // A position far into the file or behind a few segments is found; 300 segments is more than the walk looks at.
         let has = |name: &str| has_position(&cases.iter().find(|(n, _)| *n == name).unwrap().1);
         assert!(has("tagged") && has("far") && has("few-segments"));
         assert!(!has("nofix") && !has("segments") && !has("cut") && !has("empty"));
+        // Only a JPEG can lack a position: a file that isn't one keeps its old route.
+        let lacks = |name: &str| jpeg_lacks_position(&cases.iter().find(|(n, _)| *n == name).unwrap().1);
+        assert!(lacks("nofix") && lacks("segments") && lacks("cut") && lacks("no-exif"));
+        assert!(!lacks("tagged") && !lacks("far") && !lacks("empty") && !lacks("not-a-jpeg"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

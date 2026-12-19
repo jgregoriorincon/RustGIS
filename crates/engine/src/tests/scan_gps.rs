@@ -119,3 +119,27 @@ fn a_jpeg_fetched_by_address_without_a_position_opens_as_a_scan_and_one_with_a_p
     s.run("layer.addUrl", &json!({"url": format!("{base}/camera.jpg")})).unwrap();
     assert!(s.map().layer_by_name("Photos").is_some_and(|l| rustgis_data::photo::is_photo_layer(&l.dataset)));
 }
+
+/// #4857: only a JPEG with no position is a scan; a file of another kind under a `.jpg` name (a GeoTIFF, say) keeps its old
+/// route, which refuses it by name, rather than losing its coordinates as a scan.
+#[test]
+fn a_file_that_is_not_a_jpeg_under_a_jpg_name_is_not_taken_for_a_scan() {
+    let dir = Dir::new("jpeg-misnamed");
+    // A real picture, so that a scan would open it: only its content says it is no JPEG.
+    let mut tiff = Vec::new();
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([30, 200, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Png)
+        .unwrap();
+    let file = dir.0.join("grid.jpg");
+    std::fs::write(&file, &tiff).unwrap();
+
+    let mut s = Session::new(Project::default());
+    let _ = s.run("layer.addData", &json!({"path": file.display().to_string()}));
+    assert!(s.map().layers.iter().all(|l| l.raster.is_none()), "no scan from a path");
+    assert!(s.map().layers.is_empty(), "left out, as before");
+
+    let data = base64::engine::general_purpose::STANDARD.encode(&tiff);
+    let mut s = Session::new(Project::default());
+    let _ = s.run("layer.addDataBytes", &json!({"fileName": "grid.jpg", "data": data}));
+    assert!(s.map().layers.iter().all(|l| l.raster.is_none()), "no scan from bytes");
+}

@@ -2315,7 +2315,7 @@ pub(crate) fn add_named_bytes_read(
     }
     bytes_source_options(p, &name)?;
     // A JPEG with no GPS position is a picture to place, as an untagged PNG is (#4857).
-    let scan = wants_scan(p, &name)? || (rustgis_data::photo::is_photo_name(&name) && !rustgis_data::photo::has_position(&bytes));
+    let scan = wants_scan(p, &name)? || (rustgis_data::photo::is_photo_name(&name) && rustgis_data::photo::jpeg_lacks_position(&bytes));
     // A GrADS descriptor with its data file, fetched by address (#3888): the grid read, kept as a GeoTIFF.
     // Only a download builds the pack: an upload of a descriptor alone stays refused ([`raster::grads::NEEDS_ITS_DATA`]).
     if fetched && rustgis_data::raster::grads::is_descriptor_name(&name) && rustgis_data::raster::grads::is_pack(&bytes) {
