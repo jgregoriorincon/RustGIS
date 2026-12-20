@@ -509,21 +509,39 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
     let id = app.session.layer_id(p)?;
     let name = match app.session.map().layer(id) {
         Some(l) if l.is_raster() => l.name.clone(),
-        Some(_) => return Err("Georeference takes a raster layer: this one holds features".into()),
-        None => return Err("no such layer".into()),
+        Some(_) => return Err(tl!("Georeference takes a raster layer: this one holds features").to_string()),
+        None => return Err(tl!("no such layer").to_string()),
     };
     if let Some(why) = section_blocked(&app.session, "georeference") {
         return Err(why);
     }
     let key = (app.session.map().instance_id(), id);
     let w = &app.workflow;
-    // A row with nothing typed in it is nothing to lose.
-    let typed = w.georef.iter().any(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty()));
-    if typed && (w.georef_owner != Some(key) || w.georef_owner_name != name) {
+    if has_typed_points(w) && (w.georef_owner != Some(key) || w.georef_owner_name != name) {
         app.workflow.georef_replace = Some(key);
         return Ok(());
     }
     show_georeference(app, key, &name)
+}
+
+/// Whether the table holds a point with something typed in it: a blank row is nothing to lose.
+fn has_typed_points(w: &Workflow) -> bool {
+    w.georef.iter().any(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty()))
+}
+
+/// The section's layer combo picked `picked` while the section showed another layer: typed points are not
+/// moved to it unasked (the question of [`confirm_georeference`]); without any, the layer is simply the one picked.
+fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
+    let map = app.session.map();
+    let key = map.layer_by_name(picked).filter(|l| l.is_raster()).map(|l| (map.instance_id(), l.id));
+    match key {
+        Some(key) if has_typed_points(&app.workflow) => app.workflow.georef_replace = Some(key),
+        _ => {
+            app.workflow.layer = picked.to_string();
+            app.workflow.georef_owner = None;
+            georef_claim(app);
+        }
+    }
 }
 
 /// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
@@ -2035,10 +2053,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             georef_claim(app);
             let shown = app.workflow.layer.clone();
             combo(ui, "wf_g", "Layer", &mut app.workflow.layer, &rasters);
-            // The typed points go with the combo to the layer it now shows: they are that layer's.
             if app.workflow.layer != shown {
-                app.workflow.georef_owner = None;
-                georef_claim(app);
+                let picked = std::mem::replace(&mut app.workflow.layer, shown);
+                georef_layer_picked(app, &picked);
             }
             ui.label(
                 egui::RichText::new(tl!(
@@ -4181,6 +4198,32 @@ mod tests {
         app.run_ui("ui.georeference", &json!({"layer": again})).unwrap();
         assert_eq!(app.workflow.georef_replace, Some((app.session.map().instance_id(), again)), "asked, not inherited");
         assert_eq!(app.workflow.georef.len(), 1);
+    }
+
+    /// #5147: the section's own layer combo doesn't take typed points to the layer it picks unasked either: the
+    /// layer shown stays and the question is raised; with none typed, the pick is simply the layer.
+    #[test]
+    fn the_layer_combo_asks_before_it_takes_typed_points_to_another_layer() {
+        let mut app = RustGisApp::with_sample();
+        let (a, b) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        let key = (app.session.map().instance_id(), b);
+        // Nothing typed: the pick is the layer, no question.
+        georef_layer_picked(&mut app, "scan B");
+        assert_eq!((app.workflow.layer.as_str(), app.workflow.georef_replace), ("scan B", None));
+        georef_layer_picked(&mut app, "scan A");
+        type_points(&mut app);
+        // Typed: B stays unpicked and the question is raised.
+        georef_layer_picked(&mut app, "scan B");
+        assert_eq!((app.workflow.layer.as_str(), app.workflow.georef_replace), ("scan A", Some(key)));
+        assert_eq!(app.workflow.georef.len(), 1);
+        // Yes: the points go and the layer is B.
+        let mut h = question(app);
+        h.run();
+        h.get_by_label("Discard Points").click();
+        h.run();
+        let app = h.state();
+        assert_eq!((app.workflow.layer.as_str(), app.workflow.georef.len(), app.workflow.georef_replace), ("scan B", 0, None));
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
