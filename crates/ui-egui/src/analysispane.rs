@@ -642,6 +642,10 @@ fn georef_crs_settle(app: &mut RustGisApp) {
     // chosen before (points typed in another one were converted or kept by the question when it was picked).
     if typed && georef_shift(&app.workflow) {
         app.workflow.georef_crs = Some(Crs::LonLat);
+    } else if !typed && !app.session.map().body().is_earth() {
+        // On another body the points are its longitude and latitude, whatever system was chosen on the Earth: what
+        // is typed or picked next is in degrees, and the table says so.
+        app.workflow.georef_crs = Some(Crs::LonLat);
     } else if !typed && !chosen {
         app.workflow.georef_crs = None;
     } else if app.workflow.georef_crs.is_none() {
@@ -1013,6 +1017,8 @@ fn georef_pick(app: &mut RustGisApp) {
             let crs = georef_entry_crs(app);
             match crate::georefcrs::click_cells(crs, *m) {
                 Some([x, y]) => {
+                    // The row is written in `crs`, so the table is in it from now on.
+                    app.workflow.georef_crs = Some(crs);
                     app.workflow.georef.push((true, [col, row, x, y]));
                     georef_claim(app);
                     true
@@ -1020,7 +1026,7 @@ fn georef_pick(app: &mut RustGisApp) {
                 None => {
                     // Not a row: the place can't be written in the system, so the image point waits for another click.
                     app.workflow.error =
-                        Some(crate::i18n::fmt("That place has no coordinates in {crs}: click another", &[("crs", &crs.label())]));
+                        Some(crate::i18n::fmt("That place can't be given in {crs}: click another", &[("crs", &crs.label())]));
                     if let Some(pick) = &mut app.workflow.pick {
                         pick.points.truncate(1);
                     }
@@ -4838,6 +4844,17 @@ mod tests {
         assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
         app.session.map_mut().body = "mars".into();
         assert_eq!(georef_entry_crs(&app), Crs::LonLat, "no Earth system on Mars");
+        // What is typed or picked there is degrees, and the table is in them, not in the system chosen on the Earth.
+        georef_crs_settle(&mut app);
+        app.workflow.georef.push(typed_madrid());
+        georef_crs_settle(&mut app);
+        assert_eq!(app.workflow.georef_crs, Some(Crs::LonLat));
+        assert!(georef_points_crs_param(georef_entry_crs(&app)).is_none());
+        app.workflow.georef.clear();
+        georef_crs_settle(&mut app);
+        app.session.map_mut().body = "earth".into();
+        request_points_crs(&mut app, Crs::Epsg(32613));
+        app.session.map_mut().body = "mars".into();
         // Typed in a system, the points keep it when the body changes under them.
         app.workflow.georef.push(typed_madrid());
         georef_crs_settle(&mut app);
