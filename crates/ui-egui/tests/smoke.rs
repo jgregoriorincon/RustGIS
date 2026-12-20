@@ -1534,11 +1534,22 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     assert_eq!(h.state().workflow.georef.len(), 2);
     assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
-    // Three points in metres: Apply puts the raster there, in the system they were given in.
+    // Three points in metres: Compare All and Check Fit note the points' system, and Apply puts the raster there, in
+    // the system they were given in.
     h.get_by_label("Pick on Map").click();
     h.step();
     h.state_mut().workflow.georef = rows("0 0 1113194.908 6446275.841\n2 0 1115421.298 6446275.841\n0 2 1113194.908 6442812.914\n");
     h.step();
+    h.get_by_label("Compare All").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
+    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
+    h.get_by_label("Check Fit").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.result.as_ref().unwrap()["residuals"].is_array());
+    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
     h.get_by_label("Apply Control Points").click();
     h.step();
     h.step();

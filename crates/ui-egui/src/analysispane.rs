@@ -88,8 +88,8 @@ pub struct Workflow {
     georef_gone: Option<(u64, u64)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, f64, f64)>,
-    /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
-    /// beside the points while the table still holds them.
+    /// What the latest Check Fit or Compare All was asked of (layer, transformation, points): its
+    /// residuals and CRS note show beside the points while the table still holds them.
     georef_fit: Option<(String, String, GeorefRows)>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
@@ -2495,12 +2495,18 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let fitted = app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
                 *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
             });
+            let compared = app
+                .workflow
+                .georef_fit
+                .as_ref()
+                .is_some_and(|(layer, _, rows)| *layer == app.workflow.layer && *rows == app.workflow.georef)
+                && app.workflow.result.as_ref().is_some_and(|r| r["transforms"].is_array());
             georef_crs_selector(app, ui);
             let heads = georef_heads(georef_entry_crs(app));
             let residuals = app.workflow.result.as_ref().filter(|_| fitted).and_then(|r| r["residuals"].as_array());
             let projected = !crate::georefcrs::is_degrees(georef_entry_crs(app));
             georef_table(ui, &mut app.workflow.georef, residuals.map(Vec::as_slice), &heads, projected);
-            if residuals.is_some() {
+            if residuals.is_some() || compared {
                 let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
                 ui.label(egui::RichText::new(note).small().weak());
             }
@@ -2574,13 +2580,11 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     Ok(pts) => {
                         // Automatic picks by the points in use, as `raster.gcpFit` does.
                         let transform = georef_transform(choice, app.workflow.georef.iter().filter(|r| r.0).count());
-                        if check {
+                        if compare || check {
                             // An older fit's residuals don't show beside these points while this one is made.
                             app.workflow.result = None;
                             app.workflow.georef_fit =
                                 Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
-                        }
-                        if compare || check {
                             let p = if compare {
                                 json!({"points": pts, "compare": true})
                             } else {
