@@ -2830,7 +2830,7 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
             ui.close();
         }
     }
-    if l.is_raster() && ui.button(tl!("Georeference…")).clicked() {
+    if l.is_raster() && crate::analysispane::section_shown(&app.session, "georeference") && ui.button(tl!("Georeference…")).clicked() {
         if let Err(e) = app.run("ui.georeference", json!({"layer": l.id})) {
             app.session.notify(e, true);
         }

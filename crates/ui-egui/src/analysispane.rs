@@ -55,7 +55,7 @@ pub struct Workflow {
     /// The Georeference control points: whether each is used, and its column, row, x and y as typed.
     pub georef: GeorefRows,
     /// A layer Georeference… was asked for while the table held points for another: waits for the user's yes.
-    georef_replace: Option<String>,
+    georef_replace: Option<u32>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, f64, f64)>,
     /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
@@ -515,7 +515,7 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
     // A row with nothing typed in it is nothing to lose.
     let typed = w.georef.iter().any(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty()));
     if w.layer != name && typed {
-        app.workflow.georef_replace = Some(name);
+        app.workflow.georef_replace = Some(id);
         return Ok(());
     }
     show_georeference(app, id, &name)
@@ -528,8 +528,11 @@ fn show_georeference(app: &mut RustGisApp, id: u32, name: &str) -> Result<(), St
     w.georef_replace = None;
     // A map pick started in another section ends here, as `ui.pane.workflows` does.
     w.pick = None;
-    if w.section != "georeference" || w.layer != name {
+    // The points are the layer's: they stay when only the section changes.
+    if w.layer != name {
         w.georef.clear();
+    }
+    if w.section != "georeference" || w.layer != name {
         (w.georef_image, w.georef_fit) = (None, None);
         (w.result, w.error) = (None, None);
         // An attempt still under way for the earlier layer doesn't show its answer here.
@@ -546,9 +549,9 @@ fn show_georeference(app: &mut RustGisApp, id: u32, name: &str) -> Result<(), St
 
 /// Asks before Georeference… on another layer drops the points in the table.
 pub fn confirm_georeference(app: &mut RustGisApp, ctx: &egui::Context) {
-    let Some(name) = app.workflow.georef_replace.clone() else { return };
+    let Some(id) = app.workflow.georef_replace else { return };
     // Gone meanwhile (a command, the assistant): nothing left to ask.
-    let Some(id) = app.session.map().layer_by_name(&name).filter(|l| l.is_raster()).map(|l| l.id) else {
+    let Some(name) = app.session.map().layer(id).filter(|l| l.is_raster()).map(|l| l.name.clone()) else {
         app.workflow.georef_replace = None;
         return;
     };
@@ -4033,6 +4036,41 @@ mod tests {
         assert!(app.workflow.georef_replace.is_none());
     }
 
+    /// #5147: points typed for a layer stay when its Georeference… is asked for from another section; a layer taken
+    /// out of the map meanwhile is not replaced by another that took its name.
+    #[test]
+    fn georeference_from_another_section_keeps_the_points_of_the_same_layer() {
+        let mut app = RustGisApp::with_sample();
+        let (a, b) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
+        app.workflow.section = "similar";
+        app.workflow.layer = "scan A".into();
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        assert_eq!((app.workflow.section, app.workflow.georef.len()), ("georeference", 1));
+        // Asked about B, then B is removed and a new raster takes its name: the question is gone, not moved to it.
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert!(app.workflow.georef_replace.is_some());
+        app.session.map_mut().remove_layers(&[b]);
+        let (_, c) = two_rasters(&mut app);
+        assert_ne!(b, c);
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                confirm_georeference(app, ui.ctx());
+            },
+            app,
+        );
+        h.run();
+        assert!(h.state().workflow.georef_replace.is_none(), "the layer asked about is gone");
+        assert_eq!(h.state().workflow.georef.len(), 1);
+    }
+
     /// #5147: with points typed, the same layer opens as it is; another layer asks first, and only a yes drops them.
     #[test]
     fn georeference_on_another_layer_asks_before_it_drops_the_points() {
@@ -4050,11 +4088,11 @@ mod tests {
         app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
         // The same layer again: the points stay.
         app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
-        assert_eq!((app.workflow.georef.len(), app.workflow.georef_replace.as_deref()), (1, None));
+        assert_eq!((app.workflow.georef.len(), app.workflow.georef_replace), (1, None));
         // Another layer: asked, nothing changed yet.
         app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
         assert_eq!((app.workflow.georef.len(), app.workflow.layer.as_str()), (1, "scan A"));
-        assert_eq!(app.workflow.georef_replace.as_deref(), Some("scan B"));
+        assert_eq!(app.workflow.georef_replace, Some(b));
         // The dialog's semibold title needs the app's fonts, installed on the first frame.
         let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(
