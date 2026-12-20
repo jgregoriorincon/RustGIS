@@ -55,7 +55,7 @@ pub struct Workflow {
     /// The Georeference control points: whether each is used, and its column, row, x and y as typed.
     pub georef: GeorefRows,
     /// A layer Georeference… was asked for while the table held points for another: waits for the user's yes.
-    pub(crate) georef_replace: Option<(u64, u32)>,
+    georef_replace: Option<(u64, u32)>,
     /// Whose points the table holds, as (map, layer id): `workflow.layer` is every section's, so it can't say.
     georef_owner: Option<(u64, u32)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
@@ -524,14 +524,20 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
     show_georeference(app, key, &name)
 }
 
-/// Gives the table its owner once it has rows (the layer picked then), and none while it has none.
+/// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
+/// shows (another section's combo, or the frame that picks a section's first layer, may have changed the shared
+/// `workflow.layer` meanwhile); one that is gone, or none yet, is the layer shown now. No rows, no owner.
 pub(crate) fn georef_claim(app: &mut RustGisApp) {
     let w = &mut app.workflow;
+    let map = app.session.map();
     if w.georef.is_empty() {
         w.georef_owner = None;
-    } else if w.georef_owner.is_none() {
-        let map = app.session.map();
-        w.georef_owner = map.layer_by_name(&w.layer).map(|l| (map.instance_id(), l.id));
+        return;
+    }
+    let owned = w.georef_owner.filter(|(m, _)| *m == map.instance_id()).and_then(|(_, id)| map.layer(id)).filter(|l| l.is_raster());
+    match owned {
+        Some(l) => w.layer = l.name.clone(),
+        None => w.georef_owner = map.layer_by_name(&w.layer).map(|l| (map.instance_id(), l.id)),
     }
 }
 
@@ -4122,6 +4128,28 @@ mod tests {
         h.run();
         assert!(h.state().workflow.georef_replace.is_none(), "the layer asked about is gone");
         assert_eq!(h.state().workflow.georef.len(), 1);
+    }
+
+    /// #5147: the points stay with their layer when another section, or the frame that picks a section's first
+    /// layer, changes the shared `workflow.layer`; a layer taken out of the map meanwhile gives the table to the
+    /// layer shown.
+    #[test]
+    fn the_section_shows_the_layer_the_points_were_typed_for() {
+        let mut app = RustGisApp::with_sample();
+        let (a, b) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.workflow.layer = "scan B".into();
+        georef_claim(&mut app);
+        assert_eq!((app.workflow.layer.as_str(), app.workflow.georef.len()), ("scan A", 1));
+        app.session.map_mut().remove_layers(&[a]);
+        app.workflow.layer = "scan B".into();
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.layer, "scan B");
+        assert_eq!(app.workflow.georef_owner, Some((app.session.map().instance_id(), b)));
+        app.workflow.georef.clear();
+        georef_claim(&mut app);
+        assert!(app.workflow.georef_owner.is_none());
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
