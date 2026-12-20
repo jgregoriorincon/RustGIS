@@ -85,8 +85,8 @@ pub struct Workflow {
     /// What the «Other EPSG» box holds, and whether it shows.
     georef_crs_other: String,
     georef_crs_other_open: bool,
-    /// A change of the points' system asked for while the table holds typed points: waits for the user's answer.
-    georef_crs_replace: Option<CrsChange>,
+    /// A change of the points' system asked for while the table holds typed points, with its owner: waits for the user's answer.
+    georef_crs_replace: Option<(Option<(u64, u64)>, CrsChange)>,
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
     georef_gone: Option<(u64, u64)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
@@ -187,10 +187,15 @@ impl Workflow {
     }
 }
 
-/// Drops a Georeference question whose requested raster is no longer in the active map.
+/// Drops a Georeference question whose raster is no longer in the active map or no longer owns the table.
 pub(crate) fn forget_gone_georef_question(app: &mut RustGisApp) {
     if app.workflow.georef_replace.is_some_and(|key| raster_of(app.session.map(), key).is_none()) {
         app.workflow.georef_replace = None;
+    }
+    if app.workflow.georef_crs_replace.as_ref().is_some_and(|(owner, _)| {
+        *owner != app.workflow.georef_owner || owner.is_some_and(|key| raster_of(app.session.map(), key).is_none())
+    }) {
+        app.workflow.georef_crs_replace = None;
     }
 }
 
@@ -672,7 +677,7 @@ fn georef_crs_settle(app: &mut RustGisApp) {
 /// typed, else after the user answers [`confirm_georef_crs`]. Setting `then_transform` goes with it.
 fn georef_crs_request(app: &mut RustGisApp, change: CrsChange) {
     if has_typed_points(&app.workflow) && georef_change_crs(app, &change) != georef_entry_crs(app) {
-        app.workflow.georef_crs_replace = Some(change);
+        app.workflow.georef_crs_replace = Some((app.workflow.georef_owner, change));
     } else {
         georef_crs_apply(app, change, None);
     }
@@ -726,7 +731,8 @@ fn georef_transform_changed(app: &mut RustGisApp, before: String) {
 
 /// Asks before the points' system changes under typed points: Convert Points, Keep Numbers or Cancel.
 pub fn confirm_georef_crs(app: &mut RustGisApp, ctx: &egui::Context) {
-    let Some(change) = app.workflow.georef_crs_replace.clone() else { return };
+    forget_gone_georef_question(app);
+    let Some((_, change)) = app.workflow.georef_crs_replace.clone() else { return };
     // Nothing typed any more (a command, the assistant): nothing left to ask.
     if !has_typed_points(&app.workflow) {
         georef_crs_apply(app, change, None);
@@ -844,7 +850,10 @@ fn georef_crs_selector(app: &mut RustGisApp, ui: &mut Ui) {
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.georef_crs_other).hint_text(tl!("EPSG code")).desired_width(110.0));
             if edit.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !app.workflow.georef_crs_other.trim().is_empty() {
                 match crate::georefcrs::parse_other(&app.workflow.georef_crs_other) {
-                    Ok(crs) => request_points_crs(app, crs),
+                    Ok(crs) => {
+                        app.workflow.error = None;
+                        request_points_crs(app, crs);
+                    }
                     Err(e) => app.workflow.error = Some(e),
                 }
             }
@@ -984,6 +993,7 @@ fn show_georeference(app: &mut RustGisApp, key: (u64, u64)) -> Result<(), String
     let owner_changed = w.georef_owner != Some(key);
     if owner_changed {
         w.georef.clear();
+        w.georef_crs_replace = None;
     }
     w.georef_owner = Some(key);
     if owner_changed || w.section != "georeference" || w.layer != name {
@@ -5220,6 +5230,65 @@ mod tests {
         app.workflow.transform = "Shift and scale only".into();
         georef_transform_changed(&mut app, "Affine".into());
         assert!(app.workflow.georef_crs_replace.is_none() && app.workflow.transform == "Shift and scale only");
+    }
+
+    /// A pending points-system question is dropped when its owning raster leaves the active map or the
+    /// owner changes, so an answer can't mutate another layer's table.
+    #[test]
+    fn pending_crs_question_drops_when_owner_leaves_active_map() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _b) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        app.workflow.transform = "Affine".into();
+        app.workflow.georef.push((true, ["1", "2", "-412305.13", "4926696.67"].map(String::from)));
+        georef_crs_settle(&mut app);
+        request_points_crs(&mut app, Crs::LonLat);
+        assert!(app.workflow.georef_crs_replace.is_some() && app.workflow.georef_asking());
+        // Removing the owning layer drops the pending question without changing the rows or system.
+        app.session.run("layer.remove", &json!({"layer": a})).unwrap();
+        let mut h = crs_question(app);
+        h.run();
+        let app = h.state();
+        assert!(app.workflow.georef_crs_replace.is_none() && !app.workflow.georef_asking());
+        assert_eq!((georef_entry_crs(app), app.workflow.georef[0].1[2].as_str()), (Crs::WebMercator, "-412305.13"));
+    }
+
+    /// Correcting a bad Other EPSG entry to the system already active clears the validation error
+    /// while keeping the existing fit result.
+    #[test]
+    fn other_epsg_correction_to_same_system_clears_error_and_keeps_result() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.workflow.transform = "Affine".into();
+        app.workflow.georef_crs_other_open = true;
+        app.workflow.result = Some(json!({"rmse": 0.1}));
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(500.0, 200.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                georef_crs_selector(app, ui);
+            },
+            app,
+        );
+        h.run();
+        let box_node = h.get_by_role(egui::accesskit::Role::TextInput);
+        box_node.focus();
+        box_node.type_text("bad");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().workflow.error.as_deref().is_some_and(|e| e.contains("bad")));
+        h.state_mut().workflow.georef_crs_other.clear();
+        let box_node = h.get_by_role(egui::accesskit::Role::TextInput);
+        box_node.focus();
+        box_node.type_text("3857");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+        assert!(h.state().workflow.result.is_some());
     }
 
     /// #5156: when the owner is removed after the image half of a map pick, claiming the table clears the
