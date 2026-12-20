@@ -619,6 +619,12 @@ fn georef_entry_crs(app: &RustGisApp) -> Crs {
     if georef_shift(&app.workflow) || !app.session.map().body().is_earth() { Crs::LonLat } else { georef_rows_crs(app) }
 }
 
+/// The `pointsCrs` Apply sends for points in `crs`: every system but WGS 84, the engine's default (another
+/// geographic system, NAD83 say, differs from it by datum).
+fn georef_points_crs_param(crs: Crs) -> Option<String> {
+    (crs != Crs::LonLat).then(|| crate::georefcrs::code(crs))
+}
+
 /// The names of the table's four columns for points in `crs`.
 fn georef_heads(crs: Crs) -> [String; 4] {
     let (x, y) = if crate::georefcrs::is_degrees(crs) { (tl!("Lon"), tl!("Lat")) } else { (tl!("X"), tl!("Y")) };
@@ -2528,8 +2534,8 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                         let name = format!("{layer_name} georeferenced");
                                         let mut p = json!({"layer": id, "points": pts, "transform": t, "name": name});
                                         let crs = georef_entry_crs(app);
-                                        if !crate::georefcrs::is_degrees(crs) {
-                                            p["pointsCrs"] = json!(crate::georefcrs::code(crs));
+                                        if let Some(code) = georef_points_crs_param(crs) {
+                                            p["pointsCrs"] = json!(code);
                                         }
                                         start_georef(app, "raster.georeference", p);
                                     } else {
@@ -4807,6 +4813,15 @@ mod tests {
         georef_crs_settle(&mut app);
         app.workflow.transform = "Affine".into();
         assert_eq!(georef_entry_crs(&app), Crs::LonLat);
+    }
+
+    /// #5159: Apply names every system but WGS 84, the engine's default, also another geographic one.
+    #[test]
+    fn apply_names_every_system_but_wgs_84() {
+        assert_eq!(georef_points_crs_param(Crs::LonLat), None);
+        assert_eq!(georef_points_crs_param(Crs::WebMercator).as_deref(), Some("EPSG:3857"));
+        assert_eq!(georef_points_crs_param(Crs::Epsg(32613)).as_deref(), Some("EPSG:32613"));
+        assert_eq!(georef_points_crs_param(Crs::Epsg(4269)).as_deref(), Some("EPSG:4269"));
     }
 
     /// #5159: on a map of another body no Earth system takes the points; asking for the system already shown keeps
