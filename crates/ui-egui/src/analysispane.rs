@@ -58,6 +58,8 @@ pub struct Workflow {
     georef_replace: Option<(u64, u32)>,
     /// Whose points the table holds, as (map, layer id): `workflow.layer` is every section's, so it can't say.
     georef_owner: Option<(u64, u32)>,
+    /// The owner's name when it was recorded: ids are reused after an Undo, so an id alone can name another layer.
+    georef_owner_name: String,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, f64, f64)>,
     /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
@@ -517,7 +519,7 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
     let w = &app.workflow;
     // A row with nothing typed in it is nothing to lose.
     let typed = w.georef.iter().any(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty()));
-    if typed && w.georef_owner != Some(key) {
+    if typed && (w.georef_owner != Some(key) || w.georef_owner_name != name) {
         app.workflow.georef_replace = Some(key);
         return Ok(());
     }
@@ -527,17 +529,24 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
 /// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
 /// shows (another section's combo, or the frame that picks a section's first layer, may have changed the shared
 /// `workflow.layer` meanwhile); one that is gone, or none yet, is the layer shown now. No rows, no owner.
-pub(crate) fn georef_claim(app: &mut RustGisApp) {
+fn georef_claim(app: &mut RustGisApp) {
     let w = &mut app.workflow;
     let map = app.session.map();
     if w.georef.is_empty() {
         w.georef_owner = None;
         return;
     }
-    let owned = w.georef_owner.filter(|(m, _)| *m == map.instance_id()).and_then(|(_, id)| map.layer(id)).filter(|l| l.is_raster());
+    let owned = w
+        .georef_owner
+        .filter(|(m, _)| *m == map.instance_id())
+        .and_then(|(_, id)| map.layer(id))
+        .filter(|l| l.is_raster() && l.name == w.georef_owner_name);
     match owned {
         Some(l) => w.layer = l.name.clone(),
-        None => w.georef_owner = map.layer_by_name(&w.layer).map(|l| (map.instance_id(), l.id)),
+        None => {
+            w.georef_owner = map.layer_by_name(&w.layer).map(|l| (map.instance_id(), l.id));
+            w.georef_owner_name = w.layer.clone();
+        }
     }
 }
 
@@ -552,10 +561,11 @@ fn show_georeference(app: &mut RustGisApp, key: (u64, u32), name: &str) -> Resul
     // A map pick started in another section ends here, as `ui.pane.workflows` does.
     w.pick = None;
     // The points are the layer's: they stay when only the section changes.
-    if w.georef_owner != Some(key) {
+    if w.georef_owner != Some(key) || w.georef_owner_name != name {
         w.georef.clear();
     }
     w.georef_owner = Some(key);
+    w.georef_owner_name = name.to_string();
     if w.section != "georeference" || w.layer != name {
         (w.georef_image, w.georef_fit) = (None, None);
         (w.result, w.error) = (None, None);
@@ -4150,6 +4160,27 @@ mod tests {
         app.workflow.georef.clear();
         georef_claim(&mut app);
         assert!(app.workflow.georef_owner.is_none());
+    }
+
+    /// #5147: layer ids come back after an Undo: a raster that took the id of the one the points were typed for is
+    /// not their owner.
+    #[test]
+    fn a_raster_that_reuses_the_owners_id_does_not_inherit_the_points() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let mark = app.session.map().layer_mark();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        // Undo takes the layers added since out; a new raster then gets the id again.
+        app.session.map_mut().restore_layers(&mark);
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("other", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let again = app.session.map_mut().add_raster("other", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        assert_eq!(again, a, "the id is reused");
+        app.run_ui("ui.georeference", &json!({"layer": again})).unwrap();
+        assert_eq!(app.workflow.georef_replace, Some((app.session.map().instance_id(), again)), "asked, not inherited");
+        assert_eq!(app.workflow.georef.len(), 1);
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
