@@ -1060,6 +1060,7 @@ fn georef_pick(app: &mut RustGisApp) {
                 Some([x, y]) => {
                     // The row is written in `crs`, so the table is in it from now on.
                     app.workflow.georef_table_crs = Some(crs);
+                    app.workflow.error = None;
                     app.workflow.georef.push((true, [col, row, x, y]));
                     georef_claim(app);
                     true
@@ -2503,6 +2504,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
                 ui.label(egui::RichText::new(note).small().weak());
             }
+            // In the pass that took the edit: what is typed is read in the system the table is in now, whatever
+            // changes the map's before the next frame draws.
+            georef_crs_settle(app);
             ui.horizontal_wrapped(|ui| {
                 // A local engineering drawing's map has no longitude/latitude to pick (#1971).
                 if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
@@ -4974,7 +4978,6 @@ mod tests {
         // Back on the Earth the choice made there is still the choice: nothing on Mars overwrote it.
         app.session.map_mut().body = "earth".into();
         assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
-        app.session.map_mut().body = "earth".into();
         // Typed in a system, the points keep it when the body changes under them.
         app.workflow.georef.push(typed_madrid());
         georef_crs_settle(&mut app);
