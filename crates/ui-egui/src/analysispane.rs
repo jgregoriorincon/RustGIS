@@ -2017,7 +2017,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         "georeference" => {
             heading(ui, "Place a raster on the map");
             georef_claim(app);
+            let shown = app.workflow.layer.clone();
             combo(ui, "wf_g", "Layer", &mut app.workflow.layer, &rasters);
+            // The typed points go with the combo to the layer it now shows: they are that layer's.
+            if app.workflow.layer != shown {
+                app.workflow.georef_owner = None;
+                georef_claim(app);
+            }
             ui.label(
                 egui::RichText::new(tl!(
                     "Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs."
@@ -4070,6 +4076,8 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         let (a, _) = two_rasters(&mut app);
         let cities = app.session.map().layer_by_name("Cities").unwrap().id;
+        // Without a layer the active one is taken, as `ui.pane.labeling` does: here a feature layer.
+        app.session.run("layer.select", &json!({"layer": cities})).unwrap();
         for p in [json!({"layer": cities}), json!({"layer": 99_999}), json!({}), json!({"layer": null}), json!({"layer": {}})] {
             assert!(app.run_ui("ui.georeference", &p).is_err(), "{p}");
             assert_ne!(app.workflow.section, "georeference", "{p}");
