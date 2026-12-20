@@ -615,8 +615,10 @@ fn georef_rows_crs(app: &RustGisApp) -> Crs {
 /// The system a point is typed, picked and sent in: the rows' own, or degrees where the transformation takes
 /// only those.
 fn georef_entry_crs(app: &RustGisApp) -> Crs {
-    // A map of another body has longitude and latitude of its own: no Earth system takes them.
-    if georef_shift(&app.workflow) || !app.session.map().body().is_earth() { Crs::LonLat } else { georef_rows_crs(app) }
+    // A map of another body has longitude and latitude of its own: no Earth system takes them (points already
+    // typed keep the system they were typed in, which the map's body changing doesn't reinterpret).
+    let off_earth = !app.session.map().body().is_earth() && !has_typed_points(&app.workflow);
+    if georef_shift(&app.workflow) || off_earth { Crs::LonLat } else { georef_rows_crs(app) }
 }
 
 /// The `pointsCrs` Apply sends for points in `crs`: every system but WGS 84, the engine's default (another
@@ -679,7 +681,9 @@ fn georef_crs_apply(app: &mut RustGisApp, change: CrsChange, rows: Option<Georef
     if let Some(rows) = rows {
         w.georef = rows;
     }
-    (w.georef_crs, w.georef_crs_chosen) = (Some(to), !change.follow);
+    // A system Shift and scale only forces is not one the user chose: it keeps the choice it had.
+    let forced = change.then_transform.is_some();
+    (w.georef_crs, w.georef_crs_chosen) = (Some(to), if forced { w.georef_crs_chosen } else { !change.follow });
     if let Some(t) = change.then_transform {
         w.transform = t;
     }
@@ -4834,6 +4838,12 @@ mod tests {
         assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
         app.session.map_mut().body = "mars".into();
         assert_eq!(georef_entry_crs(&app), Crs::LonLat, "no Earth system on Mars");
+        // Typed in a system, the points keep it when the body changes under them.
+        app.workflow.georef.push(typed_madrid());
+        georef_crs_settle(&mut app);
+        app.session.map_mut().body = "mars".into();
+        assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
+        app.workflow.georef.clear();
         app.session.map_mut().body = "earth".into();
         // The system already shown, asked for again: the answer shown stays.
         app.workflow.result = Some(json!({"x": 1}));
@@ -4932,6 +4942,7 @@ mod tests {
         assert_eq!((app.workflow.transform.as_str(), georef_entry_crs(app)), ("Shift and scale only", Crs::LonLat));
         let lon: f64 = app.workflow.georef[0].1[2].parse().unwrap();
         assert!((lon - -3.7038).abs() < 1e-5, "{lon}");
+        assert!(!app.workflow.georef_crs_chosen, "a system Shift and scale forces isn't the user's choice");
         // Cancel keeps the transformation as it was.
         app.workflow.transform = "Affine".into();
         app.workflow.georef = vec![(true, ["1", "2", "-412305.13", "4926696.67"].map(String::from))];
