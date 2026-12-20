@@ -25,8 +25,8 @@ type LayerSystems =
 /// The pixel grid of a raster: its size, its pixels in the file's, and where it lies.
 type Grid = (u32, u32, (f64, f64), (f64, f64), rustgis_engine::data::raster::GeoTransform);
 
-/// The map, layer and pixel grid an image point was clicked on.
-type PickedOn = (u64, String, Option<Grid>);
+/// The map, layer instance and pixel grid an image point was clicked on.
+type PickedOn = (u64, Option<u64>, Option<Grid>);
 
 /// The Georeference table: whether each point is used, and its column, row, x and y as typed.
 type GeorefRows = Vec<(bool, [String; 4])>;
@@ -633,6 +633,9 @@ fn georef_claim(app: &mut RustGisApp) {
     let w = &mut app.workflow;
     let map = app.session.map();
     if w.georef.is_empty() {
+        if w.georef_owner.is_some_and(|key| raster_of(map, key).is_none()) {
+            forget_georef_answer(w);
+        }
         w.georef_owner = None;
         return;
     }
@@ -641,6 +644,7 @@ fn georef_claim(app: &mut RustGisApp) {
             Some(l) => w.layer = l.name.clone(),
             None if has_typed_points(w) => w.layer.clear(),
             None => {
+                forget_georef_answer(w);
                 w.georef_owner = map.layer_by_name(&w.layer).filter(|l| l.is_raster()).map(|l| (map.instance_id(), l.instance_id()));
             }
         },
@@ -661,8 +665,11 @@ fn show_georeference(app: &mut RustGisApp, key: (u64, u64)) -> Result<(), String
     let (id, name) = (layer.id, layer.name.clone());
     app.session.run("layer.select", &json!({"layer": id}))?;
     let w = &mut app.workflow;
-    // A map pick started in another section ends here, as `ui.pane.workflows` does.
-    w.pick = None;
+    // A map pick started in another section ends here, as `ui.pane.workflows` does; an active GCP pick
+    // stays enabled when switching within Georeference, with `forget_georef_answer` clearing its coordinates.
+    if w.section != "georeference" || w.pick.as_ref().is_some_and(|p| p.purpose != GCP_PURPOSE) {
+        w.pick = None;
+    }
     // The points are the layer's: they stay when only the section changes.
     let owner_changed = w.georef_owner != Some(key);
     if owner_changed {
@@ -724,12 +731,13 @@ fn georef_pick(app: &mut RustGisApp) {
         app.workflow.georef_image = None;
         return;
     };
-    // Another map may hold a layer of the same name, and a reload may give the layer another grid.
-    let pixels = georef_active_raster(app).and_then(|l| l.raster.as_ref()?.data.as_ref());
+    // Another map or a replacement raster may share a name and grid, and a reload may give the layer another grid.
+    let active = georef_active_raster(app);
+    let pixels = active.and_then(|l| l.raster.as_ref()?.data.as_ref());
     let grid = pixels.map(|r| (r.width, r.height, r.file_pixels(), r.file_origin(), r.transform));
-    let target = (app.session.map().instance_id(), app.workflow.layer.clone(), grid);
+    let target = (app.session.map().instance_id(), active.map(rustgis_engine::map::Layer::instance_id), grid);
     let other_layer =
-        app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, layer, on) != (target.0, &target.1, &target.2));
+        app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, *layer, on) != (target.0, target.1, &target.2));
     if other_layer {
         app.workflow.error = Some(tl!("The layer or map changed, so the image point was dropped; pick it again").to_string());
     }
@@ -1636,6 +1644,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             forget_similar(w);
             forget_route(w);
             (w.result, w.error) = (None, None);
+        }
+        if w.section == "georeference" && w.georef_owner.is_none() && w.layer != layer {
+            forget_georef_answer(w);
         }
         w.layer = layer;
     }
@@ -4291,9 +4302,12 @@ mod tests {
         app.run_ui("ui.georeference", &json!({"layer": replacement})).unwrap();
         assert_eq!(app.workflow.georef_replace, Some(key_of(&app, replacement)));
         app.workflow.georef_replace = None;
+        // Deleting the rows after the owner is removed drops the earlier layer's stale result too.
+        app.workflow.result = Some(json!({"rmse": 0.1}));
         app.workflow.georef.clear();
         georef_claim(&mut app);
         assert!(app.workflow.georef_owner.is_none());
+        assert!(app.workflow.result.is_none(), "stale result from removed owner is cleared when rows are cleared");
     }
 
     /// #5147: layer ids come back after an Undo: a raster that took the id of the one the points were typed for is
@@ -4403,6 +4417,28 @@ mod tests {
         assert!(pick.points.is_empty(), "pending image click from scan A was cleared");
         georef_pick(&mut app);
         assert!(app.workflow.georef_image.is_none(), "scan B did not adopt scan A's click");
+        // Confirmed layer switch within Georeference also keeps Pick on Map active while clearing pending coordinates.
+        type_points(&mut app);
+        app.workflow.pick.as_mut().unwrap().points.push(rustgis_engine::geom::Coord::new(0.25, 0.75));
+        georef_pick(&mut app);
+        assert!(app.workflow.georef_image.is_some());
+        georef_layer_picked(&mut app, "scan A");
+        let key_a = app.workflow.georef_replace.unwrap();
+        show_georeference(&mut app, key_a).unwrap();
+        let pick = app.workflow.pick.as_ref().expect("Pick on Map mode stays active after confirmed switch");
+        assert!(pick.points.is_empty());
+        assert!(app.workflow.georef_image.is_none());
+        // Replacing a raster with one of the same name and identical grid drops any pending image click.
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        app.workflow.pick.as_mut().unwrap().points.push(rustgis_engine::geom::Coord::new(0.25, 0.75));
+        georef_pick(&mut app);
+        assert!(app.workflow.georef_image.is_some());
+        app.session.map_mut().remove_layers(&[a]);
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("scan A", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        app.session.map_mut().add_raster("scan A", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        georef_pick(&mut app);
+        assert!(app.workflow.georef_image.is_none(), "pending image click bound to instance_id, not name and grid");
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
