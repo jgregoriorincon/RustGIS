@@ -28,7 +28,7 @@ pub(crate) fn map_default(projection: &Projection, earth: bool) -> Crs {
 
 /// Whether `crs` gives its coordinates in degrees (longitude, latitude).
 pub(crate) fn is_degrees(crs: Crs) -> bool {
-    crs == Crs::LonLat
+    crs.is_geographic()
 }
 
 /// `EPSG:n` for the system, as `pointsCrs` takes it.
@@ -44,7 +44,7 @@ pub(crate) fn parse_other(text: &str) -> Result<Crs, String> {
         .then(|| digits.parse::<u32>().ok())
         .flatten()
         .and_then(Crs::from_epsg);
-    known.ok_or_else(|| format!("'{t}' isn't an EPSG code this program knows"))
+    known.ok_or_else(|| crate::i18n::fmt("'{t}' isn't an EPSG code this program knows", &[("t", t)]))
 }
 
 /// What a refused conversion names.
@@ -54,6 +54,8 @@ pub(crate) enum Refused {
     Number(usize),
     /// A place the new system can't hold.
     Place,
+    /// A system no transformer can be built for.
+    System,
 }
 
 /// Web Mercator's own latitude limit: the transformer clamps beyond it, which would put a place somewhere else.
@@ -82,7 +84,7 @@ pub(crate) fn convert_rows(rows: &Rows, from: Crs, to: Crs) -> Result<Rows, (usi
         return Ok(rows.clone());
     }
     let place = |n: usize| (n, Refused::Place);
-    let (source, target) = (from.transformer().map_err(|_| place(0))?, to.transformer().map_err(|_| place(0))?);
+    let (source, target) = (from.transformer().map_err(|_| (0, Refused::System))?, to.transformer().map_err(|_| (0, Refused::System))?);
     let mut out = Rows::with_capacity(rows.len());
     for (i, (on, cells)) in rows.iter().enumerate() {
         let n = i + 1;
@@ -105,7 +107,7 @@ pub(crate) fn click_cells(crs: Crs, at: Coord) -> Option<[String; 2]> {
     if !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
-    let out = if is_degrees(crs) { at } else { place_in(crs, &crs.transformer().ok()?, at)? };
+    let out = if crs == Crs::LonLat { at } else { place_in(crs, &crs.transformer().ok()?, at)? };
     Some([written(crs, out.x), written(crs, out.y)])
 }
 
@@ -142,6 +144,10 @@ mod tests {
     #[test]
     fn degrees_are_lon_lat_and_the_rest_x_y() {
         assert!(is_degrees(Crs::LonLat) && !is_degrees(Crs::WebMercator) && !is_degrees(Crs::Epsg(32613)));
+        // Another geographic system (NAD83) is degrees too: seven decimals, and its own datum's numbers.
+        assert!(is_degrees(Crs::Epsg(4269)));
+        let [x, _] = click_cells(Crs::Epsg(4269), Coord::new(-100.0, 40.0)).unwrap();
+        assert_eq!(x.split('.').nth(1).map(str::len), Some(7), "{x}");
         assert_eq!(code(Crs::LonLat), "EPSG:4326");
         assert_eq!(code(Crs::WebMercator), "EPSG:3857");
         assert_eq!(code(Crs::Epsg(32613)), "EPSG:32613");
