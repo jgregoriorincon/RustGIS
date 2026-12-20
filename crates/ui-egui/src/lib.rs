@@ -63,6 +63,7 @@ mod fontloading;
 mod geocodeui;
 mod geolibreui;
 mod geometrycalc;
+mod georefcrs;
 mod globe_drape;
 mod graphicformat;
 mod holdwatch;
@@ -10905,6 +10906,7 @@ impl RustGisApp {
         detach::end_frame(self, &ctx);
         mapview::confirm_delete(self, &ctx);
         analysispane::confirm_georeference(self, &ctx);
+        analysispane::confirm_georef_crs(self, &ctx);
         autosave::offer(self, &ctx);
         saveprompt::show(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]

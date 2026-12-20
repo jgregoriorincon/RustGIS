@@ -1496,6 +1496,50 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
     assert_eq!(h.state().workflow.format, "kml");
 }
 
+/// #5159: on a Web Mercator map the points are given in metres: Pick on Map writes them so, with the headings that say
+/// it, and Apply sends `pointsCrs`, so the warp lands where the metres are.
+#[test]
+fn georeference_points_are_given_in_the_maps_system() {
+    use egui::accesskit::Role;
+    use rustgis_engine::geom::Coord;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.step();
+    for at in [Coord::new(0.5, 1.75), Coord::new(10.0, 50.0)] {
+        h.state_mut().workflow.pick.as_mut().unwrap().points.push(at);
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef.len(), 1, "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.georef[0].1[2..], ["1113194.908", "6446275.841"].map(String::from));
+    assert!(h.query_by_role_and_label(Role::Label, "X").is_some() && h.query_by_role_and_label(Role::Label, "Lon").is_none());
+    // A place Web Mercator can't hold isn't a row, and the image point waits for another click.
+    for at in [Coord::new(0.5, 1.75), Coord::new(10.0, 89.9)] {
+        h.state_mut().workflow.pick.as_mut().unwrap().points.push(at);
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef.len(), 1);
+    assert!(h.state().workflow.error.as_deref().is_some_and(|e| e.contains("EPSG:3857")), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.pick.as_ref().unwrap().points.len(), 1, "the image point waits");
+    // Three points in metres: Apply puts the raster there, in the system they were given in.
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.state_mut().workflow.georef = rows("0 0 1113194.908 6446275.841\n2 0 1115421.298 6446275.841\n0 2 1113194.908 6442812.914\n");
+    h.step();
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["crs"], "EPSG:3857");
+}
+
 /// Clipping follows a selection until the user explicitly opts out, even after changing it.
 #[test]
 fn polygon_clip_defaults_to_selection_and_honors_opt_out() {
