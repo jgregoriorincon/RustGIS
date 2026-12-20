@@ -1029,9 +1029,10 @@ fn georef_pick(app: &mut RustGisApp) {
                     true
                 }
                 None => {
-                    // Not a row: the place can't be written in the system, so the image point waits for another click.
-                    app.workflow.error =
-                        Some(crate::i18n::fmt("That place can't be given in {crs}: click another", &[("crs", &crs.label())]));
+                    // Not a row: the points' system doesn't go with this map (an Earth system on another body), or the
+                    // place can't be written in it, so the image point waits for another click.
+                    app.workflow.error = georef_entry_error(app)
+                        .or_else(|| Some(crate::i18n::fmt("That place can't be given in {crs}: click another", &[("crs", &crs.label())])));
                     if let Some(pick) = &mut app.workflow.pick {
                         pick.points.truncate(1);
                     }
@@ -4878,6 +4879,14 @@ mod tests {
         assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
         // …and Apply and Pick refuse over them there, saying why, rather than read a body's degrees as metres.
         assert!(georef_entry_error(&app).is_some());
+        // A pick there says that, not that the place can't be written.
+        app.workflow.pick = Some(Pick { purpose: GCP_PURPOSE, needed: 2, points: Vec::new() });
+        app.workflow.georef_image = Some(((app.session.map().instance_id(), None, None), 0.5, 0.5));
+        app.workflow.pick.as_mut().unwrap().points =
+            vec![rustgis_engine::geom::Coord::new(1.0, 1.0), rustgis_engine::geom::Coord::new(10.0, 50.0)];
+        georef_pick(&mut app);
+        assert_eq!(app.workflow.error, georef_entry_error(&app));
+        assert_eq!(app.workflow.georef.len(), 1, "no row was added");
         app.workflow.georef.clear();
         georef_crs_settle(&mut app);
         assert!(georef_entry_error(&app).is_none());
