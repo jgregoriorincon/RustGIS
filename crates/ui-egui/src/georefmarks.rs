@@ -5,8 +5,9 @@ use crate::RustGisApp;
 use crate::georefcrs::{Rows, number};
 use crate::theme::semibold;
 use egui::{Align2, Color32, Pos2, Stroke, vec2};
-use rustgis_engine::data::raster::Crs;
+use rustgis_engine::data::{Geometry, raster::Crs};
 use rustgis_engine::geom::Coord;
+use rustgis_engine::map::projection::Flat;
 use serde_json::Value;
 
 /// One table row on the map.
@@ -35,7 +36,7 @@ fn wrapped(c: Coord) -> Coord {
 pub(crate) fn marks(rows: &Rows, crs: Crs, image_at: impl Fn(f64, f64) -> Option<Coord>, residuals: Option<&[Value]>) -> Vec<Mark> {
     let transformer = (crs != Crs::LonLat).then(|| crate::coordreadout::layer_conversion(crs)).flatten();
     // Not wrapped onto the map: a place keeps its own longitude, and the end of a line is placed from its start.
-    let lonlat = |c: Coord| if crs == Crs::LonLat { Some(c) } else { transformer.as_ref()?.to_lonlat_unnoted(c) };
+    let lonlat = |c: Coord| if crs == Crs::LonLat { c.is_finite().then_some(c) } else { transformer.as_ref()?.to_lonlat_unnoted(c) };
     rows.iter()
         .enumerate()
         .map(|(i, (on, cells))| {
@@ -52,8 +53,12 @@ pub(crate) fn marks(rows: &Rows, crs: Crs, image_at: impl Fn(f64, f64) -> Option
                 .zip(at)
                 .and_then(|((dx, dy), (x, y))| lonlat(Coord::new(x + dx, y + dy)))
                 .zip(place)
-                // The shortest way from the map point, so a line across the antimeridian is as long as the miss.
-                .map(|(end, start)| Coord::new(wrapped(start).x + crate::mapmenu::wrap_lon(end.x - start.x), end.y));
+                // LonLat residuals come directly from the fit without wrapping, so a large miss (> 180°)
+                // keeps its length and direction; projected systems wrap across ±180° when converted.
+                .map(|(end, start)| {
+                    let dl = if crs == Crs::LonLat { end.x - start.x } else { crate::mapmenu::wrap_lon(end.x - start.x) };
+                    Coord::new(wrapped(start).x + dl, end.y)
+                });
             Mark { number: i + 1, on: *on, image, map, fitted }
         })
         .collect()
@@ -70,13 +75,54 @@ pub(crate) fn square(p: &egui::Painter, at: Pos2, fill: Color32, edge: Color32) 
     p.rect_stroke(square, 1.0, Stroke::new(1.5, edge), egui::StrokeKind::Outside);
 }
 
+/// The pieces of a residual line that stay on one side of a world projection's seam, so a line
+/// across the seam draws on each side at its true length rather than spanning the whole map.
+fn residual_segments(flat: &Flat, from: Coord, to: Coord) -> Vec<[Coord; 2]> {
+    if !from.is_finite() || !to.is_finite() {
+        return Vec::new();
+    }
+    let Flat::Custom(p) = flat else {
+        return vec![[from, to]];
+    };
+    let Some(edge) = p.edge() else {
+        return vec![[from, to]];
+    };
+    if from.x.abs() > 1080.0 || to.x.abs() > 1080.0 {
+        return Vec::new();
+    }
+    let line = Geometry::Line(vec![vec![from, to]]);
+    let Geometry::Line(parts) = rustgis_engine::map::antimeridian::cut_with_margin(&line, edge.lon - 180.0, &|lat| edge.stray_at(lat))
+    else {
+        return Vec::new();
+    };
+    let mut segs = Vec::new();
+    for part in parts {
+        for w in part.windows(2) {
+            if let [a, b] = w {
+                segs.push([*a, *b]);
+            }
+        }
+    }
+    segs
+}
+
 /// Draws the table's marks: a circle for the image point, a square for the map point (so color isn't the only cue),
 /// each under the row's number, and a line from the map point to where the fit puts the image point.
 pub(crate) fn paint(app: &RustGisApp, p: &egui::Painter, to_screen: impl Fn(Coord) -> Option<Pos2>) {
-    for m in crate::analysispane::georef_marks(app) {
+    let items = crate::analysispane::georef_marks(app);
+    if items.is_empty() {
+        return;
+    }
+    let flat = app.session.map().flat();
+    for m in items {
         let dim = |c: Color32| if m.on { c } else { c.gamma_multiply(0.35) };
-        if let (Some(from), Some(to)) = (m.map.and_then(&to_screen), m.fitted.and_then(&to_screen)) {
-            p.line_segment([from, to], Stroke::new(1.5, dim(Color32::from_rgb(0xD0, 0x2A, 0x2A))));
+        if let (Some(from), Some(to)) = (m.map, m.fitted) {
+            let stroke = Stroke::new(1.5, dim(Color32::from_rgb(0xD0, 0x2A, 0x2A)));
+            for [a, b] in residual_segments(&flat, from, to) {
+                if let (Some(sa), Some(sb)) = (to_screen(a), to_screen(b)) {
+                    p.line_segment([sa, sb], stroke);
+                }
+            }
         }
         if let Some(at) = m.map.and_then(&to_screen) {
             square(p, at, dim(MAP), dim(Color32::WHITE));
@@ -189,6 +235,35 @@ mod tests {
         let marks = marks(&rows, Crs::LonLat, grid, Some(&residuals));
         let (from, to) = (marks[0].map.unwrap(), marks[0].fitted.unwrap());
         assert!((to.x - from.x - 0.2).abs() < 1e-9, "{from:?} {to:?}");
+    }
+
+    #[test]
+    fn a_large_lonlat_residual_keeps_its_length_and_direction() {
+        let rows = vec![row(true, ["0", "0", "-170", "0"])];
+        let dx = 1360.0 / 7.0;
+        let residuals = [json!({"pixels": [0.0, 0.0], "map": [dx, 0.0]})];
+        let marks = marks(&rows, Crs::LonLat, grid, Some(&residuals));
+        let (from, to) = (marks[0].map.unwrap(), marks[0].fitted.unwrap());
+        assert!((from.x + 170.0).abs() < 1e-9, "{from:?}");
+        assert!((to.x - 170.0 / 7.0).abs() < 1e-9, "{to:?}");
+    }
+
+    #[test]
+    fn a_residual_across_a_world_projections_seam_is_split_at_the_seam() {
+        use rustgis_engine::map::Projection;
+        let shifted = Flat::of(&Projection::Custom("robinson +lon_0=150".into()));
+        // Seam is at -30°: (-35, 5) to (-25, 15) crosses it and must split into two edge pieces.
+        let across = residual_segments(&shifted, Coord::new(-35.0, 5.0), Coord::new(-25.0, 15.0));
+        assert_eq!(across.len(), 2, "{across:?}");
+        for [a, b] in &across {
+            let pa = shifted.forward_checked_unnoted(*a).unwrap();
+            let pb = shifted.forward_checked_unnoted(*b).unwrap();
+            // Neither piece jumps across the world map width (~34 000 km for Robinson).
+            assert!((pb.x - pa.x).abs() < 5_000_000.0, "piece jumped across the map: {a:?} -> {b:?} ({pa:?} -> {pb:?})");
+        }
+        // Control case: both endpoints on the same side of the seam stay one segment.
+        let same_side = residual_segments(&shifted, Coord::new(-45.0, 5.0), Coord::new(-35.0, 15.0));
+        assert_eq!(same_side.len(), 1, "{same_side:?}");
     }
 
     #[test]

@@ -169,8 +169,11 @@ impl Kept {
         crs: rustgis_engine::data::raster::Crs,
         build: impl FnOnce() -> Option<rustgis_engine::data::raster::Transformer>,
     ) -> Option<rustgis_engine::data::raster::Transformer> {
-        if let Some((_, t)) = self.0.iter().find(|(kept, _)| *kept == crs) {
-            return t.clone();
+        if let Some(i) = self.0.iter().position(|(kept, _)| *kept == crs) {
+            let entry = self.0.remove(i);
+            let t = entry.1.clone();
+            self.0.push(entry);
+            return t;
         }
         let t = build();
         if self.0.len() == 4 {
@@ -339,6 +342,13 @@ mod tests {
         assert_eq!(tried, 1);
         assert!(kept.get(Crs::WebMercator, || Crs::WebMercator.transformer().ok()).is_some());
         assert!(kept.get(Crs::WebMercator, || None).is_some(), "a built one is kept");
+        // Refreshing an entry on a hit keeps it ahead of older idle entries when capacity is exceeded.
+        for code in [2, 3, 4] {
+            let _ = kept.get(Crs::Epsg(code), || None);
+        }
+        assert!(kept.get(Crs::WebMercator, || None).is_some(), "hitting an entry refreshes it");
+        let _ = kept.get(Crs::Epsg(5), || None);
+        assert!(kept.get(Crs::WebMercator, || None).is_some(), "refreshed entry survives eviction of an older idle one");
     }
 
     /// On a local engineering drawing's map (#1971) the pointer reads in the drawing's metres,
