@@ -24,30 +24,36 @@ pub(crate) struct Mark {
     pub fitted: Option<Coord>,
 }
 
+/// A place on the map's own copy of the world.
+fn wrapped(c: Coord) -> Coord {
+    Coord::new(crate::mapmenu::wrap_lon(c.x), c.y)
+}
+
 /// The marks of `rows`, in `crs`. `image_at` takes a point's column and row in the file's pixels to longitude and
 /// latitude; `residuals` are the fit's, one per row, shown only while they are for these rows. A row missing a
 /// number, or whose place can't be drawn, leaves out the mark that needs it.
 pub(crate) fn marks(rows: &Rows, crs: Crs, image_at: impl Fn(f64, f64) -> Option<Coord>, residuals: Option<&[Value]>) -> Vec<Mark> {
     let transformer = (crs != Crs::LonLat).then(|| crate::coordreadout::layer_conversion(crs)).flatten();
-    // Wrapped onto the map, as the image points are: a place past 180° is drawn beside the mark it goes with.
-    let lonlat = |c: Coord| {
-        let at = if crs == Crs::LonLat { Some(c) } else { transformer.as_ref()?.to_lonlat_unnoted(c) };
-        at.map(|at| Coord::new(crate::mapmenu::wrap_lon(at.x), at.y))
-    };
+    // Not wrapped onto the map: a place keeps its own longitude, and the end of a line is placed from its start.
+    let lonlat = |c: Coord| if crs == Crs::LonLat { Some(c) } else { transformer.as_ref()?.to_lonlat_unnoted(c) };
     rows.iter()
         .enumerate()
         .map(|(i, (on, cells))| {
             let [col, row, x, y] = [0, 1, 2, 3].map(|c| number(&cells[c]));
-            let image = col.zip(row).and_then(|(c, r)| image_at(c, r)).map(|at| Coord::new(crate::mapmenu::wrap_lon(at.x), at.y));
+            let image = col.zip(row).and_then(|(c, r)| image_at(c, r));
             let at = x.zip(y);
-            let map = at.and_then(|(x, y)| lonlat(Coord::new(x, y)));
+            let place = at.and_then(|(x, y)| lonlat(Coord::new(x, y)));
+            let map = place.map(wrapped);
             let fitted = residuals
                 .filter(|_| *on)
                 .and_then(|r| r.get(i))
                 .and_then(|r| r["map"].as_array())
                 .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)))
                 .zip(at)
-                .and_then(|((dx, dy), (x, y))| lonlat(Coord::new(x + dx, y + dy)));
+                .and_then(|((dx, dy), (x, y))| lonlat(Coord::new(x + dx, y + dy)))
+                .zip(place)
+                // The shortest way from the map point, so a line across the antimeridian is as long as the miss.
+                .map(|(end, start)| Coord::new(wrapped(start).x + crate::mapmenu::wrap_lon(end.x - start.x), end.y));
             Mark { number: i + 1, on: *on, image, map, fitted }
         })
         .collect()
@@ -56,6 +62,13 @@ pub(crate) fn marks(rows: &Rows, crs: Crs, image_at: impl Fn(f64, f64) -> Option
 /// The image point's color (as the points picked have always been) and the map point's.
 pub(crate) const IMAGE: Color32 = Color32::from_rgb(0xE5, 0x6A, 0x1A);
 pub(crate) const MAP: Color32 = Color32::from_rgb(0x1A, 0x6A, 0xE5);
+
+/// The map point's mark, also the second click of a pick in progress.
+pub(crate) fn square(p: &egui::Painter, at: Pos2, fill: Color32, edge: Color32) {
+    let square = egui::Rect::from_center_size(at, egui::Vec2::splat(11.0));
+    p.rect_filled(square, 1.0, fill);
+    p.rect_stroke(square, 1.0, Stroke::new(1.5, edge), egui::StrokeKind::Outside);
+}
 
 /// Draws the table's marks: a circle for the image point, a square for the map point (so color isn't the only cue),
 /// each under the row's number, and a line from the map point to where the fit puts the image point.
@@ -66,9 +79,7 @@ pub(crate) fn paint(app: &RustGisApp, p: &egui::Painter, to_screen: impl Fn(Coor
             p.line_segment([from, to], Stroke::new(1.5, dim(Color32::from_rgb(0xD0, 0x2A, 0x2A))));
         }
         if let Some(at) = m.map.and_then(&to_screen) {
-            let square = egui::Rect::from_center_size(at, egui::Vec2::splat(11.0));
-            p.rect_filled(square, 1.0, dim(MAP));
-            p.rect_stroke(square, 1.0, Stroke::new(1.5, dim(Color32::WHITE)), egui::StrokeKind::Outside);
+            square(p, at, dim(MAP), dim(Color32::WHITE));
             // On the other side of the mark, so a well-fitted row's two numbers don't overlap.
             p.text(at + vec2(-9.0, -9.0), Align2::RIGHT_BOTTOM, m.number.to_string(), semibold(11.0), dim(MAP));
         }
@@ -169,6 +180,15 @@ mod tests {
         let marks = marks(&rows, Crs::Epsg(32618), grid, None);
         assert!(marks[0].map.is_some());
         assert!(rustgis_engine::data::raster::crs::take_converted().is_empty());
+    }
+
+    #[test]
+    fn a_residual_line_across_the_antimeridian_keeps_its_length() {
+        let rows = vec![row(true, ["1", "2", "179.9", "20"])];
+        let residuals = [json!({"pixels": [0.0, 0.0], "map": [0.2, 0.0]})];
+        let marks = marks(&rows, Crs::LonLat, grid, Some(&residuals));
+        let (from, to) = (marks[0].map.unwrap(), marks[0].fitted.unwrap());
+        assert!((to.x - from.x - 0.2).abs() < 1e-9, "{from:?} {to:?}");
     }
 
     #[test]

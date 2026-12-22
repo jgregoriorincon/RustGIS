@@ -4898,9 +4898,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
                 // The second click of a Georeference pick is the map point: a square, as the table's rows draw it.
                 let color = if georef && i == 1 { crate::georefmarks::MAP } else { crate::georefmarks::IMAGE };
                 if georef && i == 1 {
-                    let square = egui::Rect::from_center_size(sp, egui::Vec2::splat(11.0));
-                    p.rect_filled(square, 1.0, color);
-                    p.rect_stroke(square, 1.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
+                    crate::georefmarks::square(p, sp, color, Color32::WHITE);
                 } else {
                     p.circle_filled(sp, 6.0, color);
                     p.circle_stroke(sp, 6.0, Stroke::new(1.5, Color32::WHITE));

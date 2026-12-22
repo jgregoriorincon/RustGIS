@@ -566,7 +566,8 @@ fn georef_fitted(app: &RustGisApp) -> bool {
 
 /// The table's rows as marks on the map while the Georeference section shows (#5324).
 pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
-    if app.ui.right != Some(crate::RightPane::Workflows) || app.workflow.section != "georeference" {
+    // Not while Pick and Apply refuse the table's system for this map: its places would land where no point is.
+    if app.ui.right != Some(crate::RightPane::Workflows) || app.workflow.section != "georeference" || georef_entry_error(app).is_some() {
         return Vec::new();
     }
     // Without the scan's pixels only the image points are left out: the map points and residual lines still show.
@@ -574,9 +575,12 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     let image_at = |col: f64, row: f64| {
         let r = raster?;
         let (c, rw) = r.display_position(col, row);
-        // `pixel_position` wraps a click on a 0 to 360° grid; the way back wraps the place onto the map (in `marks`).
         // Not noted: drawing places no data.
-        r.transformer().to_lonlat_unnoted(r.transform.to_world(c, rw))
+        let at = r.transformer().to_lonlat_unnoted(r.transform.to_world(c, rw))?;
+        // `pixel_position` wraps a click on another copy of the world onto the scan; a grid that is a whole turn is drawn
+        // on every copy, so its point goes back onto the map. A partial one is drawn only where it lies.
+        let whole_turn = r.turn_cols().is_some_and(|turn| f64::from(r.width) >= turn - 0.5);
+        Some(if whole_turn { rustgis_engine::geom::Coord::new(crate::mapmenu::wrap_lon(at.x), at.y) } else { at })
     };
     let residuals = app.workflow.result.as_ref().filter(|_| georef_fitted(app)).and_then(|r| r["residuals"].as_array());
     crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice))
@@ -4762,6 +4766,37 @@ mod tests {
         app.session.map_mut().remove_layers(&[a]);
         let marks = georef_marks(&app);
         assert_eq!((marks.len(), marks[0].image, marks[0].map.is_some()), (1, None, true));
+    }
+
+    /// #5324: a table in an Earth system on a map of another body is refused by Pick and Apply, and not drawn either.
+    #[test]
+    fn no_marks_are_drawn_while_the_tables_system_is_of_another_body() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        app.workflow.transform = "Affine".into();
+        request_points_crs(&mut app, Crs::Epsg(32613));
+        app.workflow.georef.push(typed_madrid());
+        georef_crs_settle(&mut app);
+        assert!(!georef_marks(&app).is_empty());
+        app.session.map_mut().body = "mars".into();
+        assert!(georef_entry_error(&app).is_some());
+        assert!(georef_marks(&app).is_empty());
+    }
+
+    /// #5324: a geographic raster that is not a whole turn is drawn only where it lies, so its points are marked there.
+    #[test]
+    fn an_image_point_on_a_partial_grid_past_180_degrees_stays_on_its_scan() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 170.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("strip", 20, 20, vec![vec![0.0; 400]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("strip", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // Column 15.5 is 185.5° east: where the scan is drawn.
+        app.workflow.georef.push((true, ["15.5", "5.5", "1", "2"].map(String::from)));
+        let at = georef_marks(&app)[0].image.expect("the point is on the image");
+        assert!((at.x - 185.5).abs() < 1e-9, "{at:?}");
     }
 
     /// #5324: residuals of another table, or of another transformation, draw no line.
