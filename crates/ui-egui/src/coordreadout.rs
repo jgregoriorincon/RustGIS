@@ -158,17 +158,21 @@ fn system_name(p: &rustgis_engine::map::Projection) -> String {
     }
 }
 
-/// The conversion of a layer's system, kept from the last frame that asked for the same system:
-/// a system read from a file without a code (WKT) is otherwise built again each frame.
-fn layer_conversion(crs: rustgis_engine::data::raster::Crs) -> Option<rustgis_engine::data::raster::Transformer> {
-    static LAST: std::sync::Mutex<Option<(rustgis_engine::data::raster::Crs, rustgis_engine::data::raster::Transformer)>> =
-        std::sync::Mutex::new(None);
+/// The conversion of a system the map asks for each frame (a layer's, the Georeference table's), kept from the last
+/// frames that asked for the same system: a system read from a file without a code (WKT) is otherwise built again each
+/// frame. A few are kept, as two systems are asked in every frame.
+pub(crate) fn layer_conversion(crs: rustgis_engine::data::raster::Crs) -> Option<rustgis_engine::data::raster::Transformer> {
+    type Kept = Vec<(rustgis_engine::data::raster::Crs, rustgis_engine::data::raster::Transformer)>;
+    static LAST: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(t) = last.as_ref().filter(|(kept, _)| *kept == crs).map(|(_, t)| t.clone()) {
-        return Some(t);
+    if let Some((_, t)) = last.iter().find(|(kept, _)| *kept == crs) {
+        return Some(t.clone());
     }
     let t = crs.transformer().ok()?;
-    *last = Some((crs, t.clone()));
+    if last.len() == 4 {
+        last.remove(0);
+    }
+    last.push((crs, t.clone()));
     Some(t)
 }
 
