@@ -655,11 +655,14 @@ impl WarpPlan {
                 .saturating_mul(4);
             refuse_unplanned(file_bytes, 2, "fit")?;
         }
-        if self.keep {
+        if self.keep || self.from_file.is_some() {
             // A file's own scale is applied after a read: the warp a project makes as it opens, before that,
             // would not equal the one made here.
             if source.in_physical_units {
-                return Err("keepSource is not for a raster read in physical units (its file gives a scale and offset)".into());
+                return Err(
+                    "a scan fitted to its control points is not for a raster read in physical units (its file gives a scale and offset)"
+                        .into(),
+                );
             }
             // Past the memory budget a picture is read at reduced size: a fit kept on it would be made from
             // those pixels, and the project would make it so again on open, with no notice.
@@ -683,6 +686,8 @@ impl WarpPlan {
         });
         if self.keep {
             info["sourceSize"] = json!([source.width, source.height]);
+            // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
+            info["residuals"] = fit_report(&georef::assess(self.kind, &self.points, false)?)?["residuals"].clone();
         }
         // A kept scan's pixels are not encoded: only the raster is held.
         let encode = encode && !self.keep;
@@ -826,6 +831,11 @@ fn warp_plan(
         if raster.georef.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
+    } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
+        // A new layer from a fitted scan is made from its file, not from the pixels of its fit.
+        if raster.georef.is_some() {
+            plan.from_file = Some(Box::new(raster));
+        }
     }
     Ok((plan, path, new_layer, notes))
 }
@@ -915,9 +925,12 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
 /// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file.
 fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     let fitted = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
-    if fitted && p.get("keepSource") != Some(&Value::Bool(true)) {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    // A new layer made from its file with the points given (Generate Result) leaves the scan as it is.
+    let copy = given("transform") && given("name") && !given("path") && p.get("keepSource") != Some(&Value::Bool(true));
+    if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
         return Err(format!(
-            "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file"
+            "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
         ));
     }
     Ok(())
