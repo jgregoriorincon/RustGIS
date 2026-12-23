@@ -12651,6 +12651,13 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
         let e = s.run("raster.georeference", &p).unwrap_err();
         assert!(e.contains("fitted to its control points") || e.contains("keepSource"), "{e}");
     }
+    // Pressing it again adds a second layer and leaves the first: the name is made unique.
+    let n = s.map().layers.len();
+    s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    let names: Vec<_> = s.map().layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(s.map().layers.len(), n + 2);
+    assert_eq!(names.iter().filter(|x| x.as_str() == "plate georeferenced").count(), 1, "{names:?}");
     // A fitted layer that is not a scan from a local file (a hand-edited project's web address) is not read for a copy.
     let id = s.map().layer_by_name("plate").unwrap().id;
     let local = s.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().path.clone();

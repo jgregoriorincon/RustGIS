@@ -154,10 +154,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     }
     // A named copy of a fitted scan is made from the scan's file (a `keepSource` declares its read by its parameters).
     if spec.id == "raster.georeference"
-        && params.get("transform").is_some_and(|v| !v.is_null())
-        && params.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty())
-        && params.get("path").is_none_or(Value::is_null)
-        && params.get("keepSource") != Some(&Value::Bool(true))
+        && crate::cmd::imagery::is_named_copy(params)
         && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
         && s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some())
     {
