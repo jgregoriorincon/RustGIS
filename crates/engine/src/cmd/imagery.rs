@@ -691,7 +691,9 @@ impl WarpPlan {
         }
         if self.keep || self.from_file.is_some() {
             // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
-            info["residuals"] = georef::residuals(&fit, &self.points)
+            let per_point = georef::residuals(&fit, &self.points);
+            info["rmse"] = pair(georef::rmse_of(&self.points, &per_point));
+            info["residuals"] = per_point
                 .into_iter()
                 .map(|res| {
                     res.map_or(Value::Null, |x| json!({"pixels": [x.pixels.0, x.pixels.1], "map": [x.map.0, x.map.1], "leaveOneOut": null}))

@@ -12614,6 +12614,7 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     // The residuals are the ones Check Fit gives for the same points and transformation.
     let checked = s.run("raster.gcpFit", &json!({"points": points(10.0), "transform": "affine", "leaveOneOut": false})).unwrap();
     assert_eq!(answer["residuals"], checked["residuals"], "Apply answers what Check Fit would");
+    assert_eq!(answer["rmse"], checked["rmse"], "and its summary line, which the pane shows above the table");
     assert_eq!(answer["residuals"].as_array().map(Vec::len), Some(6));
 
     let scan = |s: &Session| s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
