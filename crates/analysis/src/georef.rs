@@ -177,11 +177,11 @@ pub fn assess(kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report,
 /// [`assess`] on `threads` threads (none: as many as pay off).
 fn assess_on(threads: Option<usize>, kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report, String> {
     let fit = fit(kind, points)?;
-    let residuals: Vec<Option<Residual>> = residuals(&fit, points);
+    let per_point: Vec<Option<Residual>> = residuals(&fit, points);
     let used = points.iter().filter(|g| g.on).count();
     let minimum = kind.min_points();
     let (mut sp, mut sm, mut n) = (0.0, 0.0, 0usize);
-    for (g, r) in points.iter().zip(&residuals) {
+    for (g, r) in points.iter().zip(&per_point) {
         if let (true, Some(r)) = (g.on, r) {
             sp += r.pixels.0.powi(2) + r.pixels.1.powi(2);
             sm += r.map.0.powi(2) + r.map.1.powi(2);
@@ -191,8 +191,17 @@ fn assess_on(threads: Option<usize>, kind: Kind, points: &[Gcp], leave_one_out: 
     let rmse = if n > 0 { ((sp / n as f64).sqrt(), (sm / n as f64).sqrt()) } else { (0.0, 0.0) };
     let mean_error =
         if used > minimum { ((sp / (used - minimum) as f64).sqrt(), (sm / (used - minimum) as f64).sqrt()) } else { (0.0, 0.0) };
-    let mut report =
-        Report { fit, used, minimum, residuals, rmse, mean_error, leave_one_out: None, leave_one_out_rmse: None, leave_one_out_note: None };
+    let mut report = Report {
+        fit,
+        used,
+        minimum,
+        residuals: per_point,
+        rmse,
+        mean_error,
+        leave_one_out: None,
+        leave_one_out_rmse: None,
+        leave_one_out_note: None,
+    };
     if !leave_one_out {
         return Ok(report);
     }

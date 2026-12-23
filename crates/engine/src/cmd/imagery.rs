@@ -933,7 +933,8 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
     }
 }
 
-/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file.
+/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file,
+/// or a name with a transform makes a new layer from it (Generate Result).
 fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     let fitted = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
