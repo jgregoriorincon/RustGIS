@@ -177,7 +177,7 @@ pub fn assess(kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report,
 /// [`assess`] on `threads` threads (none: as many as pay off).
 fn assess_on(threads: Option<usize>, kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report, String> {
     let fit = fit(kind, points)?;
-    let residuals: Vec<Option<Residual>> = points.iter().map(|g| residual(&fit, g)).collect();
+    let residuals: Vec<Option<Residual>> = residuals(&fit, points);
     let used = points.iter().filter(|g| g.on).count();
     let minimum = kind.min_points();
     let (mut sp, mut sm, mut n) = (0.0, 0.0, 0usize);
@@ -266,6 +266,11 @@ pub fn compare(points: &[Gcp]) -> (Vec<(Kind, Result<Report, String>)>, Option<K
 
 fn fit_loose(kind: Kind, points: &[Gcp]) -> Option<Fit> {
     fit(kind, points).ok()
+}
+
+/// Each point's residual under a fit already made (`None` where a position can't be taken through it).
+pub fn residuals(fit: &Fit, points: &[Gcp]) -> Vec<Option<Residual>> {
+    points.iter().map(|g| residual(fit, g)).collect()
 }
 
 fn residual(fit: &Fit, g: &Gcp) -> Option<Residual> {

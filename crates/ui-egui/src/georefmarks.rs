@@ -17,7 +17,7 @@ pub(crate) struct Mark {
     pub number: usize,
     /// The row is switched on: a row left out is drawn dimmed and has no line.
     pub on: bool,
-    /// The image point, in longitude and latitude, where the scan is drawn now.
+    /// The image point, in longitude and latitude: where the scan is drawn now, or on a fitted scan where the fit places it.
     pub image: Option<Coord>,
     /// The map point, in longitude and latitude.
     pub map: Option<Coord>,

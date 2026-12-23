@@ -667,12 +667,14 @@ impl WarpPlan {
             // Past the memory budget a picture is read at reduced size: a fit kept on it would be made from
             // those pixels, and the project would make it so again on open, with no notice.
             if source.overview.is_some() {
-                return Err("keepSource is not for a picture too large to read whole: it is read at reduced size".into());
+                return Err(
+                    "a scan fitted to its control points is not for a picture too large to read whole: it is read at reduced size".into()
+                );
             }
         }
         let mut out = warp::warp(&source, &fit, &self.options)?;
         // What the file's read lost is the layer's too, as when the project opens it again.
-        if self.keep {
+        if self.keep || self.from_file.is_some() {
             out.lost = source.lost.clone();
         }
         let used = warp::Method::Sample(self.options.resampling).used_on(&source).id().to_string();
@@ -687,7 +689,12 @@ impl WarpPlan {
         if self.keep {
             info["sourceSize"] = json!([source.width, source.height]);
             // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
-            info["residuals"] = fit_report(&georef::assess(self.kind, &self.points, false)?)?["residuals"].clone();
+            info["residuals"] = georef::residuals(&fit, &self.points)
+                .into_iter()
+                .map(|res| {
+                    res.map_or(Value::Null, |x| json!({"pixels": [x.pixels.0, x.pixels.1], "map": [x.map.0, x.map.1], "leaveOneOut": null}))
+                })
+                .collect();
         }
         // A kept scan's pixels are not encoded: only the raster is held.
         let encode = encode && !self.keep;
