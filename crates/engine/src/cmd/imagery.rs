@@ -785,8 +785,12 @@ fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster) -> u64 {
 /// Refuses a fit that holds `copies` times `file_bytes` where the memory planned for a job can't hold them, with
 /// a way out.
 fn refuse_unplanned(file_bytes: u64, copies: u64, what: &str) -> Result<(), String> {
-    let need = file_bytes.saturating_mul(copies);
-    if need > rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as u64 {
+    refuse_over(file_bytes.saturating_mul(copies), rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as u64, what)
+}
+
+/// The refusal for `need` bytes held together where `planned` can be held: what it says and the way out.
+fn refuse_over(need: u64, planned: u64, what: &str) -> Result<(), String> {
+    if need > planned {
         return Err(format!(
             "this scan is too large to {what} with the memory free now ({} MiB for its pixels held together): close other layers or crop the file first",
             need >> 20
@@ -5276,6 +5280,14 @@ mod held_by_a_refit_tests {
             "Float32",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_refusal_for_memory_names_the_work_and_the_way_out() {
+        assert!(refuse_over(256 << 20, 256 << 20, "make a layer from its file").is_ok(), "what fits is not refused");
+        let e = refuse_over(300 << 20, 256 << 20, "make a layer from its file").unwrap_err();
+        assert!(e.contains("too large to make a layer from its file") && e.contains("300 MiB"), "{e}");
+        assert!(e.contains("close other layers or crop the file first"), "{e}");
     }
 
     #[test]
