@@ -154,7 +154,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     }
     // A named copy of a fitted scan is made from the scan's file (a `keepSource` declares its read by its parameters).
     if spec.id == "raster.georeference"
-        && params.get("transform").is_some()
+        && params.get("transform").is_some_and(|v| !v.is_null())
         && params.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty())
         && params.get("path").is_none_or(Value::is_null)
         && params.get("keepSource") != Some(&Value::Bool(true))
@@ -345,6 +345,9 @@ mod identify_tests {
         assert!(!reach(&s, &copy).contains(Effect::Files), "a scan never fitted is copied from its pixels");
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef = Some(json!({}));
         assert!(reach(&s, &copy).contains(Effect::Files), "a fitted one is copied from its file");
+        let mut p = copy.clone();
+        p["transform"] = serde_json::Value::Null;
+        assert!(!reach(&s, &p).contains(Effect::Files), "a null transform is not given: the call is refused");
         for blank in [json!(""), json!("  "), json!(5)] {
             let mut p = copy.clone();
             p["name"] = blank;

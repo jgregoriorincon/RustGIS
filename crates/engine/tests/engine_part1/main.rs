@@ -12651,9 +12651,15 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
         let e = s.run("raster.georeference", &p).unwrap_err();
         assert!(e.contains("fitted to its control points") || e.contains("keepSource"), "{e}");
     }
+    // A fitted layer that is not a scan from a local file (a hand-edited project's web address) is not read for a copy.
+    let id = s.map().layer_by_name("plate").unwrap().id;
+    let local = s.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().path.clone();
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some("https://example.com/plate.png".into());
+    let e = s.run("raster.georeference", &call(json!({"name": "web"}), 7.5)).unwrap_err();
+    assert!(e.contains("not a scan read from a file on this computer"), "{e}");
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = local;
     // A fitted layer with no pixels (its project's open refused the fit for memory) is refused before its file is
     // read, as any raster whose pixels are not loaded: Reload Data first.
-    let id = s.map().layer_by_name("plate").unwrap().id;
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = None;
     let n = s.map().layers.len();
     for extra in [json!({"name": "again"}), json!({"keepSource": true})] {

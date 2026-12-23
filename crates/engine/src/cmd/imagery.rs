@@ -57,7 +57,7 @@ pub fn commands() -> Vec<C> {
         }).null_path_in_memory()
             .read_ahead("Georeference", true, |s, p, _| georeference_ahead(s, p).map(Into::into))
             .params(
-            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; not with name or path); resampling, cellSize, name, path and keepSource with transform only}"#,
+            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster; on a scan kept with keepSource, with transform, the layer is made from its file and the scan stays as it is), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; the answer carries rmse and residuals as raster.gcpFit gives them; not with name or path); resampling, cellSize, name, path and keepSource with transform only}"#,
         ),
         C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory().params(
             r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}"#,
@@ -660,7 +660,7 @@ impl WarpPlan {
             // would not equal the one made here.
             if source.in_physical_units {
                 return Err(
-                    "a scan fitted to its control points is not for a raster read in physical units (its file gives a scale and offset)"
+                    "a scan fitted to its control points is not for a raster read in physical units (its file gives a scale and offset): fit it as a new layer, with no keepSource"
                         .into(),
                 );
             }
@@ -668,7 +668,7 @@ impl WarpPlan {
             // those pixels, and the project would make it so again on open, with no notice.
             if source.overview.is_some() {
                 return Err(
-                    "a scan fitted to its control points is not for a picture too large to read whole: it is read at reduced size".into()
+                    "a scan fitted to its control points is not for a picture too large to read whole (it is read at reduced size): close other layers or crop the file first".into()
                 );
             }
         }
@@ -946,6 +946,12 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
         && ps(p, "name").is_some_and(|n| !n.trim().is_empty())
         && !given("path")
         && p.get("keepSource") != Some(&Value::Bool(true));
+    // Its file is read as a keepSource's is: a layer fitted in a hand-edited project with a web address or no file is not one.
+    if copy && fitted && !s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(RasterLayer::is_keepable_scan) {
+        return Err(format!(
+            "{layer} is fitted to its control points but is not a scan read from a file on this computer or held in the project: no new layer is made from it"
+        ));
+    }
     if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
         return Err(format!(
             "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
