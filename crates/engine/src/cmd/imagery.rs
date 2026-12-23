@@ -773,8 +773,6 @@ fn fit_source_size(fit: &Value) -> Option<(u64, u64)> {
     }
 }
 
-/// Refuses a fit that holds `copies` times `file_bytes` where the memory planned for a job can't hold them, with
-/// a way out.
 /// What a refit holds together: the layer's own pixels (an earlier fit's, on the warp's grid, held until the warp
 /// ends), the file's read (on the file's) and the output, about as large as the larger of the two.
 fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster) -> u64 {
@@ -784,6 +782,8 @@ fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster) -> u64 {
     file.saturating_add(held).saturating_add(file.max(held))
 }
 
+/// Refuses a fit that holds `copies` times `file_bytes` where the memory planned for a job can't hold them, with
+/// a way out.
 fn refuse_unplanned(file_bytes: u64, copies: u64, what: &str) -> Result<(), String> {
     let need = file_bytes.saturating_mul(copies);
     if need > rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as u64 {
@@ -946,8 +946,6 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
     }
 }
 
-/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file,
-/// or a name with a transform makes a new layer from it (Generate Result).
 /// A new layer made from a fitted scan's file with the points given (Generate Result): a transform, a name that is
 /// text with something in it (a blank or other value names no layer, and would replace the scan), no path and no
 /// `keepSource`. One rule for the refusal and for the effect the policy declares.
@@ -959,6 +957,8 @@ pub(crate) fn is_named_copy(p: &Value) -> bool {
         && p.get("keepSource") != Some(&Value::Bool(true))
 }
 
+/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file,
+/// or a name with a transform makes a new layer from it (Generate Result).
 fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     let fitted = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
     // A new layer made from its file with the points given (Generate Result) leaves the scan as it is.
