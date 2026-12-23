@@ -2692,8 +2692,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 // Shift and scale fits nothing, so there is no error to check.
                 let check = ui.add_enabled(choice != "shift", egui::Button::new(tl!("Check Fit"))).clicked();
                 let compare = ui.button(tl!("Compare All")).clicked();
-                // A scan is adjusted in its own layer; this makes the definitive layer from its file when the user is satisfied.
-                let scan_layer = georef_active_raster(app).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.is_keepable_scan());
+                // A scan is adjusted in its own layer; once it is fitted, this makes the definitive layer from its file when the user is satisfied.
+                let scan_layer =
+                    georef_active_raster(app).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.is_keepable_scan() && r.georef.is_some());
                 let generate = scan_layer
                     && ui
                         .add_enabled(choice != "shift", egui::Button::new(tl!("Generate Result")))

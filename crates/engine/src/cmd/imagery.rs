@@ -630,12 +630,16 @@ impl WarpPlan {
                 // The layer holds an earlier fit's pixels, and the file's are read beside them and the output:
                 // refused, with a way out, where the memory planned for a job can't hold the two.
                 let made_on = layer.georef.as_ref().and_then(fit_source_size);
-                if let (Some((w, h)), Some(data)) = (made_on, &layer.data) {
-                    refuse_unplanned(held_by_a_refit(w, h, data), 1, "fit again")?;
+                // A fit without its size (a hand-edited project) is refused before the file is read, not after.
+                let Some((w, h)) = made_on else {
+                    return Err("the fit has no valid picture size: Repair Data Source to the picture its fit was made on".into());
+                };
+                if let Some(data) = &layer.data {
+                    // The encoded copy a new layer is made as is compressed, and not counted.
+                    refuse_unplanned(held_by_a_refit(w, h, data), 1, if self.keep { "fit again" } else { "make a layer from its file" })?;
                 }
                 let source = layer.read_source()?;
-                // The file may have been replaced since the fit: its points are not in another picture's pixels. A fit
-                // without its size is refused too, not warped unchecked.
+                // The file may have been replaced since the fit: its points are not in another picture's pixels.
                 if made_on != Some((u64::from(source.width), u64::from(source.height))) {
                     return Err("the file is not the size its fit was made on: Repair Data Source to the picture it was made on".into());
                 }

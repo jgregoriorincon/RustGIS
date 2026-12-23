@@ -12665,6 +12665,12 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     let e = s.run("raster.georeference", &call(json!({"name": "web"}), 7.5)).unwrap_err();
     assert!(e.contains("not a scan read from a file on this computer"), "{e}");
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = local;
+    // A fit with no valid picture size is refused before the file is read, for a copy as for a refit.
+    let fit = s.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().georef.clone();
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceSize"] = Value::Null;
+    let e = s.run("raster.georeference", &call(json!({"name": "nosize"}), 7.5)).unwrap_err();
+    assert!(e.contains("its fit was made on"), "{e}");
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef = fit;
     // A fitted layer with no pixels (its project's open refused the fit for memory) is refused before its file is
     // read, as any raster whose pixels are not loaded: Reload Data first.
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = None;
