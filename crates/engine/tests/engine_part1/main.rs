@@ -12619,7 +12619,8 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     let scan = |s: &Session| s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
     let (fit, pixels, layers) = (scan(&s).georef.clone(), scan(&s).data.clone().unwrap(), s.map().layers.len());
     // The definitive layer is made from the file with the points given, whatever the scan layer holds.
-    s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    let generated = s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    assert_eq!(generated["residuals"].as_array().map(Vec::len), Some(6), "the answer keeps the residuals of its points");
     assert_eq!(s.map().layers.len(), layers + 1, "one layer is added");
     assert_eq!(scan(&s).georef, fit, "the scan keeps its fit");
     assert!(std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &pixels), "and its pixels");
@@ -12633,6 +12634,13 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     let got = made.data.clone().unwrap();
     assert_eq!(got.transform, want.transform);
     assert_eq!(got.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>(), want.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>());
+    // A name that is blank or not text names no layer: it must not replace the scan with a plain one.
+    let before = scan(&s).data.clone().unwrap();
+    for name in [json!(""), json!("   "), json!(5), json!(true)] {
+        let e = s.run("raster.georeference", &call(json!({"name": name.clone()}), 7.5)).unwrap_err();
+        assert!(e.contains("fitted to its control points"), "{name}: {e}");
+        assert!(scan(&s).georef.is_some() && std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &before), "{name}");
+    }
     // What still has no sense on a fitted scan stays refused: no name, a file to write, or keepSource beside a name.
     for p in [
         json!({"layer": "plate", "points": [[0, 0, 10, 50], [40, 20, 11, 49]]}),

@@ -1162,6 +1162,11 @@ fn generate_result_makes_the_definitive_layer_and_leaves_the_fitted_scan() {
     assert_eq!(h.state().session.map().layers.len(), layers + 1, "one layer is added");
     let scan = h.state().session.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
     assert!(scan.georef.is_some(), "the scan stays fitted");
+    assert!(
+        h.state().workflow.result.as_ref().is_some_and(|r| r["residuals"].as_array().is_some_and(|a| a.len() == 4)),
+        "the residuals stay beside the points after Generate Result: {:?}",
+        h.state().workflow.result
+    );
 }
 
 /// #4714: the residuals of a fit of the 1000 points the engine takes are laid out as the rows in view are, not a

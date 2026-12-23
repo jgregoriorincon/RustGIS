@@ -588,7 +588,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     // On a fitted scan an image point is where the fit places it: the end of its residual line.
     if georef_active_raster(app).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some()) {
         for m in &mut marks {
-            m.image = m.fitted;
+            m.image = m.placed;
         }
     }
     marks
@@ -2748,15 +2748,17 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                             .and_then(|l| l.raster.as_ref())
                                             .is_some_and(|r| r.is_keepable_scan());
                                         let mut p = json!({"layer": id, "points": pts, "transform": t});
-                                        if scan && !generate {
-                                            p["keepSource"] = json!(true);
-                                            // The residuals the Apply answers belong to these points and this transformation.
+                                        if scan {
+                                            // The residuals the answer holds belong to these points and this transformation.
                                             app.workflow.result = None;
                                             app.workflow.georef_fit = Some((
                                                 app.workflow.layer.clone(),
                                                 app.workflow.transform.clone(),
                                                 app.workflow.georef.clone(),
                                             ));
+                                        }
+                                        if scan && !generate {
+                                            p["keepSource"] = json!(true);
                                         } else {
                                             // Data, not text of the interface: named as the engine names what it adds ("… projected").
                                             p["name"] = json!(format!("{layer_name} georeferenced"));
@@ -4868,6 +4870,11 @@ mod tests {
         let marks = georef_marks(&app);
         assert!(marks[0].fitted.is_some(), "{marks:?}");
         assert_eq!(marks[0].image, marks[0].fitted, "the image point is where the fit puts it");
+        // A row switched off is still placed by the fit: its point is drawn (dimmed), with no line.
+        app.workflow.georef[0].0 = false;
+        app.workflow.georef_fit = Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
+        let marks = georef_marks(&app);
+        assert!(marks[0].image.is_some() && marks[0].fitted.is_none(), "{marks:?}");
     }
 
     /// #5324: the map points need no scan, so they stay when the layer is gone and only the image points are left out.

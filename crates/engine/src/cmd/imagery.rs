@@ -688,6 +688,8 @@ impl WarpPlan {
         });
         if self.keep {
             info["sourceSize"] = json!([source.width, source.height]);
+        }
+        if self.keep || self.from_file.is_some() {
             // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
             info["residuals"] = georef::residuals(&fit, &self.points)
                 .into_iter()
@@ -696,6 +698,8 @@ impl WarpPlan {
                 })
                 .collect();
         }
+        // The file's read is not needed past the warp: freed before the result is encoded.
+        drop(source);
         // A kept scan's pixels are not encoded: only the raster is held.
         let encode = encode && !self.keep;
         let out = if encode {
@@ -934,7 +938,11 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     let fitted = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     // A new layer made from its file with the points given (Generate Result) leaves the scan as it is.
-    let copy = given("transform") && given("name") && !given("path") && p.get("keepSource") != Some(&Value::Bool(true));
+    // A name is text with something in it: a blank or other value names no layer, and would replace the scan.
+    let copy = given("transform")
+        && ps(p, "name").is_some_and(|n| !n.trim().is_empty())
+        && !given("path")
+        && p.get("keepSource") != Some(&Value::Bool(true));
     if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
         return Err(format!(
             "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
