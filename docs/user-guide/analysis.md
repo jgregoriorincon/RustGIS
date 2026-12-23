@@ -2842,7 +2842,8 @@ commands described here aren't on the tab or part of the extension, and run whet
   the file's pixel under it, and Apply fits again. The blue square, the row's place on the map, is dragged the same
   way and writes its x and y. A row's **Edit** button takes its two points again with two clicks on the map (the
   image point, then the map point) without adding a row; Esc, another tool or the button again ends it. A fit saved
-  before RustGIS kept the file's own size can be picked and drawn only on a square scan: Apply it again for the rest. If its file is
+  before RustGIS kept the file's own size can be picked and drawn only on a square scan; the pane says why
+  when it draws no image points, and Apply again makes the fit anew. If its file is
   missing on open the layer opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
   **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out

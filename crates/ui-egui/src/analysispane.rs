@@ -128,7 +128,7 @@ pub struct Workflow {
     /// The fit the active scan keeps, made again to place its file's pixels on the map (#5493): the layer's instance, the
     /// saved fit it was made from, and the placement (none when that fit can't be made). Made once per saved fit, not per
     /// frame, as a fit of many points is not cheap.
-    georef_kept: Option<(u64, Value, Option<std::sync::Arc<rustgis_engine::cmd::imagery::KeptFit>>)>,
+    georef_kept: Option<(u64, Value, Result<std::sync::Arc<rustgis_engine::cmd::imagery::KeptFit>, String>)>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -588,7 +588,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     let kept = layer
         .and_then(|r| r.georef.as_ref())
         .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
-        .and_then(|(_, _, fit)| fit.clone());
+        .and_then(|(_, _, fit)| fit.clone().ok());
     let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.data.as_ref());
     let image_at = |col: f64, row: f64| {
         if let Some(fit) = &kept {
@@ -618,7 +618,7 @@ fn refresh_kept_fit(app: &mut RustGisApp) {
     // Compared by value (at most a thousand points a frame): the saved fit is copied only when it is another one.
     if app.workflow.georef_kept.as_ref().is_none_or(|(i, held, _)| *i != id || held != saved) {
         let saved = saved.clone();
-        let fit = rustgis_engine::cmd::imagery::KeptFit::of(&saved).ok().map(std::sync::Arc::new);
+        let fit = rustgis_engine::cmd::imagery::KeptFit::of(&saved).map(std::sync::Arc::new);
         app.workflow.georef_kept = Some((id, saved, fit));
     }
 }
@@ -637,7 +637,7 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
         let id = layer.map(|l| l.id).ok_or_else(|| tl!("Choose a raster layer").to_string())?;
         // The pane's cached fit is used while it matches the layer's saved fit; otherwise the engine makes it for this click.
         if let Some(kept) =
-            app.workflow.georef_kept.as_ref().filter(|(_, held, _)| raster.georef.as_ref() == Some(held)).and_then(|k| k.2.clone())
+            app.workflow.georef_kept.as_ref().filter(|(_, held, _)| raster.georef.as_ref() == Some(held)).and_then(|k| k.2.clone().ok())
         {
             return kept.file_of(c.x, c.y);
         }
@@ -1280,7 +1280,7 @@ pub fn confirm_georeference(app: &mut RustGisApp, ctx: &egui::Context) {
 }
 
 /// Takes the map clicks of a control point pick: the first on the image, the second where it
-/// belongs, then a row is added and the pick waits for the next.
+/// belongs, then a row is added (or, while a row's Edit is on, that row gets its points) and the pick waits for the next.
 fn georef_pick(app: &mut RustGisApp) {
     // An edit lasts while its pick does and its row is there (the table may have been reloaded or the pick turned off).
     if app.workflow.georef_edit.is_some_and(|row| row >= app.workflow.georef.len())
@@ -2902,6 +2902,15 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     ui.label(egui::RichText::new(editing).small().strong());
                 }
                 ui.label(egui::RichText::new(next).small().weak());
+            }
+            // A fitted scan whose fit can't be made again draws no image points: say why, as a click on it does.
+            let unmade = georef_active_raster(app)
+                .and_then(|l| l.raster.as_ref()?.georef.as_ref())
+                .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
+                .and_then(|(_, _, fit)| fit.as_ref().err().cloned());
+            if let Some(why) = unmade {
+                let note = crate::i18n::fmt("The image points are not drawn: {why}", &[("why", &why)]);
+                ui.label(egui::RichText::new(note).small().weak());
             }
             let choices: Vec<String> = GEOREF_CHOICES.iter().map(|(label, _)| label.to_string()).collect();
             if !choices.contains(&app.workflow.transform) {
@@ -5257,7 +5266,7 @@ mod tests {
             p[2] = json!(p[2].as_f64().unwrap() + 1.0);
         }
         let other = rustgis_engine::cmd::imagery::KeptFit::of(&moved).unwrap();
-        app.workflow.georef_kept = Some((instance, saved, Some(std::sync::Arc::new(other))));
+        app.workflow.georef_kept = Some((instance, saved, Ok(std::sync::Arc::new(other))));
         let err = image_position(&mut app, here).unwrap_err();
         assert!(err.contains("outside the image"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
@@ -5322,6 +5331,23 @@ mod tests {
         let marks = georef_marks(&app);
         assert_eq!(marks[0].map, Some(image), "row 1's map point is where row 2's image point is");
         assert_eq!(georef_mark_at(&app, to_screen(image).unwrap(), to_screen), Some((1, false)));
+    }
+
+    /// #5493: a fit that can't be made again keeps its reason, so the pane can say why no image point is drawn.
+    #[test]
+    fn a_fit_that_cant_be_made_again_says_why_its_marks_are_not_drawn() {
+        let (mut app, id, dir) = fitted_plate("kept-unmade");
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        refresh_kept_fit(&mut app);
+        assert!(app.workflow.georef_kept.as_ref().is_some_and(|k| k.2.is_ok()));
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceSize"] = json!(null);
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceFileSize"] = json!(null);
+        refresh_kept_fit(&mut app);
+        let why = app.workflow.georef_kept.as_ref().and_then(|k| k.2.as_ref().err().cloned()).expect("the reason is kept");
+        assert!(why.contains("size of its picture"), "{why}");
+        app.workflow.georef.push((true, ["10".into(), "5".into(), "10.1".into(), "49.95".into()]));
+        assert!(georef_marks(&app).iter().all(|m| m.image.is_none()), "no image point without the fit");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// #5493: on a fitted scan an image point is drawn where the kept fit shows its pixel (not from the last Apply's
