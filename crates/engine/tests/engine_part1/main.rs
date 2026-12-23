@@ -12650,6 +12650,16 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
         let e = s.run("raster.georeference", &p).unwrap_err();
         assert!(e.contains("fitted to its control points") || e.contains("keepSource"), "{e}");
     }
+    // A fitted layer with no pixels (its project's open refused the fit for memory) is refused before its file is
+    // read, as any raster whose pixels are not loaded: Reload Data first.
+    let id = s.map().layer_by_name("plate").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = None;
+    let n = s.map().layers.len();
+    for extra in [json!({"name": "again"}), json!({"keepSource": true})] {
+        let e = s.run("raster.georeference", &call(extra, 7.5)).unwrap_err();
+        assert!(e.contains("pixels are not loaded"), "{e}");
+    }
+    assert_eq!(s.map().layers.len(), n);
     std::fs::remove_dir_all(&dir).ok();
 }
 
