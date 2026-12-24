@@ -607,6 +607,46 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice))
 }
 
+/// The points the active fitted scan was fitted with, as table rows, the system they are in and the transformation's
+/// label: what Load Fit's Points puts back in the table (#5625). `None` for a scan with no saved fit or points.
+fn georef_saved_rows(app: &RustGisApp) -> Option<(GeorefRows, Crs, &'static str)> {
+    let saved = georef_active_raster(app)?.raster.as_ref()?.georef.as_ref()?;
+    let crs = match saved.get("pointsCrs").and_then(Value::as_str) {
+        Some(text) => Crs::parse_coded(text).ok()?,
+        None => Crs::LonLat,
+    };
+    let rows: GeorefRows = saved
+        .get("points")?
+        .as_array()?
+        .iter()
+        .take(rustgis_engine::analysis::georef::MAX_POINTS)
+        .filter_map(|p| {
+            let p = p.as_array()?;
+            let cell = |i: usize| p.get(i)?.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string());
+            let on = p.get(4).and_then(Value::as_bool).unwrap_or(true);
+            Some((on, [cell(0)?, cell(1)?, cell(2)?, cell(3)?]))
+        })
+        .collect();
+    let id = saved.get("transform").and_then(Value::as_str).unwrap_or("");
+    let label = GEOREF_CHOICES.iter().find(|(_, i)| *i == id).map(|(label, _)| *label)?;
+    (!rows.is_empty()).then_some((rows, crs, label))
+}
+
+/// Puts the active fitted scan's saved points in the table, in their own system and with their transformation, so an old
+/// fit that is refused can be made again with Apply (#5625). Only over an empty table: nothing typed is replaced.
+fn georef_load_saved(app: &mut RustGisApp) {
+    if has_typed_points(&app.workflow) {
+        return;
+    }
+    let Some((rows, crs, label)) = georef_saved_rows(app) else { return };
+    forget_georef_answer(&mut app.workflow);
+    let w = &mut app.workflow;
+    w.georef = rows;
+    w.georef_table_crs = Some(crs);
+    w.georef_crs_pref = Some(crs);
+    w.transform = label.into();
+}
+
 /// Makes the active scan's kept fit again when it is another one than the last frame's (#5493).
 fn refresh_kept_fit(app: &mut RustGisApp) {
     let layer = georef_active_raster(app);
@@ -2867,6 +2907,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tl!("Load Points…")).clicked() {
                     georefpoints::load(app);
+                }
+                // A fitted scan's own points come back with one click, over an empty table only.
+                if !has_typed_points(&app.workflow)
+                    && georef_saved_rows(app).is_some()
+                    && ui.button(tl!("Load Fit's Points")).on_hover_text(tl!("Fill the table with the points this scan was fitted with")).clicked()
+                {
+                    georef_load_saved(app);
                 }
                 let mut format = None;
                 ui.menu_button(tl!("Save Points…"), |ui| {
@@ -5331,6 +5378,28 @@ mod tests {
         let marks = georef_marks(&app);
         assert_eq!(marks[0].map, Some(image), "row 1's map point is where row 2's image point is");
         assert_eq!(georef_mark_at(&app, to_screen(image).unwrap(), to_screen), Some((1, false)));
+    }
+
+    /// #5625: a fitted scan's own points come back into an empty table, in their system and with their transformation, and
+    /// not over points already typed.
+    #[test]
+    fn a_fitted_scans_points_can_be_loaded_back_into_an_empty_table() {
+        let (mut app, id, dir) = fitted_plate("load-saved");
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        let (rows, crs, label) = georef_saved_rows(&app).expect("the fit holds its points");
+        assert_eq!((rows.len(), crs), (4, Crs::LonLat));
+        georef_load_saved(&mut app);
+        assert_eq!(app.workflow.georef, rows);
+        assert_eq!(app.workflow.transform, label);
+        assert_eq!(app.workflow.georef_table_crs, Some(Crs::LonLat));
+        refresh_kept_fit(&mut app);
+        assert!(georef_marks(&app).iter().all(|m| m.image.is_some() && m.map.is_some()), "every loaded point is drawn on both");
+        // Typed points are not replaced.
+        app.workflow.georef[0].1[2] = "11".into();
+        let typed = app.workflow.georef.clone();
+        georef_load_saved(&mut app);
+        assert_eq!(app.workflow.georef, typed);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// #5493: a fit that can't be made again keeps its reason, so the pane can say why no image point is drawn.
