@@ -5419,7 +5419,8 @@ mod kept_fit_tests {
     fn a_scan_across_the_antimeridian_keeps_its_marks_where_it_is_drawn() {
         // 100 × 50 pixels: column 0 at 170°, column 100 at 190°.
         let points = json!([[0, 0, 170.0, 10.0], [100, 0, 190.0, 10.0], [0, 50, 170.0, 0.0], [100, 50, 190.0, 0.0]]);
-        let fit = KeptFit::of(&json!({"transform": "affine", "points": points, "sourceSize": [100, 50], "sourceFileSize": [100, 50]})).unwrap();
+        let fit =
+            KeptFit::of(&json!({"transform": "affine", "points": points, "sourceSize": [100, 50], "sourceFileSize": [100, 50]})).unwrap();
         for (col, row, lon) in [(10.0, 10.0, 172.0), (75.0, 25.0, 185.0)] {
             let at = fit.lonlat_of(col, row).unwrap();
             assert!((at.x - lon).abs() < 1e-6, "column {col} is drawn at {lon}°, not {}", at.x);

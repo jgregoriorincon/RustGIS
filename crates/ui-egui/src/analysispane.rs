@@ -2911,7 +2911,10 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 // A fitted scan's own points come back with one click, over an empty table only.
                 if !has_typed_points(&app.workflow)
                     && georef_saved_rows(app).is_some()
-                    && ui.button(tl!("Load Fit's Points")).on_hover_text(tl!("Fill the table with the points this scan was fitted with")).clicked()
+                    && ui
+                        .button(tl!("Load Fit's Points"))
+                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with"))
+                        .clicked()
                 {
                     georef_load_saved(app);
                 }
