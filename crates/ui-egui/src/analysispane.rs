@@ -1269,7 +1269,10 @@ fn forget_other_projects_points(app: &mut RustGisApp) {
             app.session.notify(said, false);
         }
         let w = &mut app.workflow;
+        // The shared result and error stay: a job of the new project may have landed before this first draw.
+        let (result, error) = (w.result.take(), w.error.take());
         forget_georef_answer(w);
+        (w.result, w.error) = (result, error);
         (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
         // The layer the section showed is the closed project's too: a same-named raster of the new one isn't chosen by it.
         w.layer.clear();
@@ -5473,7 +5476,10 @@ mod tests {
         georef_claim(&mut app);
         assert!(has_typed_points(&app.workflow), "a removed layer keeps its points");
         app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        // A job landed in the new project before the pane's first draw: its result is not this reset's to clear.
+        app.workflow.result = Some(json!({"landed": true}));
         georef_claim(&mut app);
+        assert_eq!(app.workflow.result, Some(json!({"landed": true})));
         assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
         assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
         assert!(app.workflow.georef_table_crs.is_none());
