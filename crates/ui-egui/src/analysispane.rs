@@ -128,8 +128,8 @@ pub struct Workflow {
     /// residuals and CRS note show beside the points while the table still holds them.
     georef_fit: Option<(String, String, GeorefRows)>,
     /// The fit the active scan keeps, made again to place its file's pixels on the map (#5493): the layer's instance, the
-    /// saved fit it was made from, and the placement (none when that fit can't be made). Made once per saved fit, not per
-    /// frame, as a fit of many points is not cheap.
+    /// saved fit it was made from, and the placement or why it can't be made. Made once per saved fit, not per frame, as a
+    /// fit of many points is not cheap.
     georef_kept: Option<(u64, Value, Result<std::sync::Arc<rustgis_engine::cmd::imagery::KeptFit>, String>)>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
@@ -844,6 +844,7 @@ fn georef_target(app: &RustGisApp) -> Result<(u32, String), String> {
 /// `ui.georeference {"layer"}`: the Georeference section on that raster layer. Points typed for another layer
 /// are not dropped unasked: the question is shown ([`confirm_georeference`]) and the section stays as it was.
 pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
+    forget_other_projects_points(app);
     let id = app.session.layer_id(p)?;
     let map = app.session.map();
     let layer = match map.layer(id) {
@@ -1248,14 +1249,11 @@ fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
     }
 }
 
-/// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
-/// shows (another section's combo, or the frame that picks a section's first layer, may have changed the shared
-/// `workflow.layer` meanwhile). When a recorded owner is removed while typed points remain, those points are not
-/// silently reassigned to another raster: the owner stays recorded as gone and `workflow.layer` is cleared until
-/// the user discards or clears them. No rows, no owner.
-fn georef_claim(app: &mut RustGisApp) {
-    // The points belong to the project they were typed in: a new or another project has none of its maps, and the points
-    // go with it. A map or layer removed inside the project keeps them, with the notice below (and Undo brings it back).
+/// Empties the table when another project replaced the one its points were typed in (#5625). The points belong to the
+/// project they were typed in: a new or another project has none of its maps, and the points go with it. A map or layer
+/// removed inside the project keeps them, with the notice in [`georef_claim`] (and Undo brings it back). Run before the
+/// section asks anything about the table, drawn or not.
+fn forget_other_projects_points(app: &mut RustGisApp) {
     let opened = app.session.opened;
     if app.workflow.georef_project.is_some_and(|p| p != opened) {
         let w = &mut app.workflow;
@@ -1263,6 +1261,15 @@ fn georef_claim(app: &mut RustGisApp) {
         (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
     }
     app.workflow.georef_project = Some(opened);
+}
+
+/// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
+/// shows (another section's combo, or the frame that picks a section's first layer, may have changed the shared
+/// `workflow.layer` meanwhile). When a recorded owner is removed while typed points remain, those points are not
+/// silently reassigned to another raster: the owner stays recorded as gone and `workflow.layer` is cleared until
+/// the user discards or clears them. No rows, no owner.
+fn georef_claim(app: &mut RustGisApp) {
+    forget_other_projects_points(app);
     let owner_in_project =
         app.workflow.georef_owner.is_some_and(|key| app.session.project.maps.iter().any(|map| raster_of(map, key).is_some()));
     let w = &mut app.workflow;
@@ -5454,6 +5461,21 @@ mod tests {
         assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
         assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
         assert!(app.workflow.georef_table_crs.is_none());
+    }
+
+    /// #5625: the section opened on a scan of a new project, with the pane not drawn since, doesn't ask about the old
+    /// project's rows.
+    #[test]
+    fn opening_the_section_in_a_new_project_asks_nothing_about_the_old_points() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        let (b, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert!(app.workflow.georef_replace.is_none(), "no question about the closed project's rows");
+        assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
     }
 
     /// #5625: deleting the map the points were typed for is not a new project: the points stay, with the notice that their
