@@ -633,7 +633,7 @@ fn georef_saved_rows(app: &RustGisApp) -> Result<(GeorefRows, Crs, &'static str)
     if points.len() > max {
         return Err(crate::i18n::fmt("The fit holds more than {max} points", &[("max", &max.to_string())]));
     }
-    let bad = || tl!("The fit's saved points aren't readable: apply it again from points typed in").to_string();
+    let bad = || tl!("The fit's saved points aren't readable: type the points in again and apply").to_string();
     let rows = points
         .iter()
         .map(|p| {
@@ -1259,6 +1259,15 @@ fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
 fn forget_other_projects_points(app: &mut RustGisApp) {
     let opened = app.session.opened;
     if app.workflow.georef_project.is_some_and(|p| p != opened) {
+        // Typed points are input that goes with the closed project: say how many, as a removed layer says its notice.
+        let typed = app.workflow.georef.iter().filter(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty())).count();
+        if typed > 0 {
+            let said = crate::i18n::fmt(
+                "Dropped {n} typed control point(s) of the closed project from the Georeference table",
+                &[("n", &typed.to_string())],
+            );
+            app.session.notify(said, false);
+        }
         let w = &mut app.workflow;
         forget_georef_answer(w);
         (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
@@ -2320,6 +2329,8 @@ fn settle_section(app: &mut RustGisApp) {
 /// Function Editor so Apply and Add Step honor the same choices.
 pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     settle_section(app);
+    // Before any section's picker: the closed project's layer name goes once, and a layer picked since stays.
+    forget_other_projects_points(app);
     // Follow the admitted raster before the shared picker replaces a vanished name.
     crate::spectralui::follow_rename(app);
     egui::ComboBox::from_id_salt("wf_section")
@@ -2980,7 +2991,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     && georef_has_saved_points(app)
                     && ui
                         .button(tl!("Load Fit's Points"))
-                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with"))
+                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with. Apply then uses the points' system, an automatic cell size and bilinear resampling"))
                         .clicked()
                 {
                     georef_load_saved(app);
@@ -5467,6 +5478,15 @@ mod tests {
         assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
         assert!(app.workflow.georef_table_crs.is_none());
         assert!(app.workflow.layer.is_empty(), "{:?}: the closed project's layer name isn't kept", app.workflow.layer);
+        assert!(
+            app.session.notices.iter().any(|n| n.text.contains("Dropped 1 typed control point(s) of the closed project")),
+            "{:?}",
+            app.session.notices
+        );
+        // A layer picked since, in the new project, stays: the name goes once per project change.
+        app.workflow.layer = "picked".into();
+        forget_other_projects_points(&mut app);
+        assert_eq!(app.workflow.layer, "picked");
     }
 
     /// #5625: the section opened on a scan of a new project, with the pane not drawn since, doesn't ask about the old
