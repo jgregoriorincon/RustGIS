@@ -668,8 +668,8 @@ fn georef_has_saved_points(app: &RustGisApp) -> bool {
 }
 
 /// Puts the active fitted scan's saved points in the table, in their own system and with their transformation, so an old
-/// fit that is refused can be made again with Apply (#5625). Only over a table with nothing typed in it. The fit's output
-/// system, cell size and resampling stay as the pane has them.
+/// fit that is refused can be made again with Apply (#5625). Only over a table with nothing typed in it. The pane's Apply
+/// sends no output system, cell size or resampling, so the engine's defaults make the new fit, as for any Apply.
 fn georef_load_saved(app: &mut RustGisApp) {
     if has_typed_points(&app.workflow) {
         return;
@@ -683,8 +683,11 @@ fn georef_load_saved(app: &mut RustGisApp) {
         }
     };
     forget_georef_answer(&mut app.workflow);
+    // The scan the points came from owns them, so a layer another section picks before the next claim can't take them.
+    let owner = georef_active_raster(app).map(|l| (app.session.map().instance_id(), l.instance_id()));
     let w = &mut app.workflow;
     w.georef = rows;
+    w.georef_owner = owner;
     w.georef_table_crs = Some(crs);
     w.transform = label.into();
 }
@@ -5511,6 +5514,8 @@ mod tests {
         assert_eq!((rows.len(), crs), (4, Crs::LonLat));
         georef_load_saved(&mut app);
         assert_eq!(app.workflow.georef, rows);
+        assert_eq!(app.workflow.georef_owner, georef_active_raster(&app).map(|l| (app.session.map().instance_id(), l.instance_id())));
+        assert!(app.workflow.georef_owner.is_some());
         assert_eq!(app.workflow.transform, label);
         assert_eq!(app.workflow.georef_table_crs, Some(Crs::LonLat));
         refresh_kept_fit(&mut app);
