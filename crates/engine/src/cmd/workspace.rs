@@ -574,7 +574,9 @@ fn points(p: &Value) -> Result<Vec<Coord>, String> {
 
 fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Raster>, String> {
     let l = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
-    super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("no raster layer '{}'", l.name))
+    super::raster::pixels_of(l.raster.as_ref(), &l.name, "profile sampling reads full source cells or reports the overview", || {
+        format!("no raster layer '{}'", l.name)
+    })
 }
 
 /// `profile.autoComplete`'s line: from its first point through its second on to the raster's edge.
@@ -922,7 +924,7 @@ pub fn diagnostics(s: &Session) -> Value {
             pixels = pixels.saturating_add(
                 l.raster
                     .as_ref()
-                    .and_then(|r| r.data.as_ref())
+                    .and_then(|r| r.preview_ok("listing raster band metadata"))
                     .map_or(0, |d| (d.width as usize).saturating_mul(d.height as usize).saturating_mul(d.band_count())),
             );
             cached += usize::from(l.is_cached(&key));
@@ -998,7 +1000,7 @@ pub fn infographic_of(s: &Session, only: Option<&str>) -> Value {
 }
 
 /// The map's feature layers clipped to an extent (rasters stay behind: they're files already).
-fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> rustgis_map::Map {
+fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> Result<rustgis_map::Map, String> {
     // The layers (the bulk) are set aside while the rest of the map is copied, then each
     // feature layer is copied without its features, and only the features in the extent added.
     let layers = std::mem::take(&mut m.layers);
@@ -1011,13 +1013,19 @@ fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> rustgis_map::Map {
         l.dataset.features = features;
         // The extent in the layer's own coordinates, as its features' boxes are.
         let own = l.dataset.extent_from_lonlat(e);
-        c.dataset.features = l
-            .dataset
-            .features
-            .rows()
-            .filter(|f| f.geometry().is_some_and(|g| g.extent().intersects(&own)))
-            .map(|f| f.to_feature())
-            .collect();
+        // The rows in the extent as columns, sharing the parts the extent takes whole (#4678).
+        let mut inside = Vec::new();
+        for (r, f) in l.dataset.features.rows().enumerate() {
+            if f.geometry().is_some_and(|g| g.extent().intersects(&own)) {
+                inside.try_reserve(1).map_err(|e| area_no_memory(&l.name, e))?;
+                inside.push(r);
+            }
+        }
+        c.dataset.features =
+            l.dataset.features.subset_keeping_ids(&inside, |_| Ok::<(), std::convert::Infallible>(())).map_err(|e| match e {
+                rustgis_data::CopyStop::Step(never) => match never {},
+                rustgis_data::CopyStop::Memory(e) => area_no_memory(&l.name, e),
+            })?;
         // New features in the copy are given ids above every id the layer has or keeps, so none takes
         // the id of one left out, or deleted since a package of the area was made.
         c.dataset.features.keep_ids_above(l.dataset.features.highest_id());
@@ -1030,7 +1038,12 @@ fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> rustgis_map::Map {
         c.touch_geometry();
         out.layers.push(c);
     }
-    out
+    Ok(out)
+}
+
+/// The offline copy's error when the computer refuses memory for layer `name`'s rows in the area.
+fn area_no_memory(name: &str, e: std::collections::TryReserveError) -> String {
+    rustgis_data::error::ErrorCode::OutOfMemory.message(format!("{name}: not enough memory to copy its features in the offline area: {e}"))
 }
 
 /// Takes away a layer's link to the GeoPackage or PostGIS table it was loaded from for editing
@@ -1158,7 +1171,7 @@ pub(crate) fn offline_download(s: &mut Session, p: &Value) -> CmdResult {
     let id = crate::project::field_id()?;
     let origin_id = if s.project.origin_id.is_empty() { crate::project::field_id()? } else { s.project.origin_id.clone() };
     let bound = s.map().layers.iter().filter(|l| !l.is_raster() && (l.gpkg.is_some() || l.postgis.is_some())).count();
-    let data = snapshot(s.map_mut(), &e);
+    let data = snapshot(s.map_mut(), &e)?;
     let features: usize = data.layers.iter().map(|l| l.dataset.features.len()).sum();
     let t = now();
     s.project.origin_id = origin_id;
@@ -1231,6 +1244,26 @@ pub(crate) fn sync_error(layer: &str, e: String) -> String {
 /// Each conflict's losing version is kept on the area ([`keep_conflicts`]), named by `package`, the
 /// field package that brought `edited` (empty for a sync).
 pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, package: &str) -> CmdResult {
+    // The features whose heights and measures a shape from the area replaced: the area's copy
+    // is in x and y. Said however the sync ends: run by a plugin, one that fails on a later
+    // layer keeps what it wrote to the layers before.
+    let mut drops = rustgis_data::ZmDrops::default();
+    let name = s.project.offline_areas.get(ai).map(|a| a.name.clone()).unwrap_or_default();
+    let done = sync_area_counting(s, ai, edited, package, &mut drops);
+    if let Some(said) = drops.note(&format!("Offline area '{name}'")) {
+        s.say(said);
+    }
+    done
+}
+
+/// [`sync_area`], counting into `drops` the features whose heights and measures it dropped.
+fn sync_area_counting(
+    s: &mut Session,
+    ai: usize,
+    edited: &rustgis_map::Map,
+    package: &str,
+    drops: &mut rustgis_data::ZmDrops,
+) -> CmdResult {
     let area = s.project.offline_areas.get(ai).cloned().ok_or("no such area")?;
     let offline_map = offline_map_index(&s.project, &area);
     let si = s
@@ -1440,7 +1473,11 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                                 let shape = (x.geometry() != f.geometry()).then(|| x.geometry().cloned());
                                 lost.push(conflict(package, sl_id, &lname, fid, ConflictKind::Replaced, values, shape));
                             }
-                            sl.dataset.features.set_geometry(r, f.geometry().cloned());
+                            // Only a shape that differs is written: a feature whose values alone
+                            // changed in the area keeps its shape, heights and measures and all.
+                            if sl.dataset.features.geometry(r) != f.geometry() {
+                                sl.dataset.features.set_geometry(r, f.geometry().cloned(), drops);
+                            }
                             for (i, j) in to_source.iter().enumerate() {
                                 if let Some(j) = *j {
                                     sl.dataset.features.set_value(r, j, f.value(i).to_value());
@@ -1621,7 +1658,7 @@ pub(crate) fn renew_area(
     next_generation: Option<String>,
 ) -> Result<(), String> {
     let (extent, id) = s.project.offline_areas.get(ai).map(|a| (a.extent, a.id.clone())).ok_or("no such area")?;
-    let fresh = s.project.maps.get_mut(si).map(|m| snapshot(m, &extent)).ok_or("the source map is gone")?;
+    let fresh = s.project.maps.get_mut(si).map(|m| snapshot(m, &extent)).ok_or("the source map is gone")??;
     if let Some(m) = offline_map.and_then(|i| s.project.maps.get_mut(i)) {
         let name = m.name.clone();
         *m = fresh.clone();

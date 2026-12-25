@@ -193,6 +193,8 @@ impl ArchiveBatch {
                                 | "edit.addCircle"
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
+                                | "ee.add"
+                                | "ee.renew"
                                 | "table.statistics"
                                 | "info.chart"
                                 | "data.similar"
@@ -202,6 +204,7 @@ impl ArchiveBatch {
                                 | "raster.scaled"
                                 | "layer.sizeBy"
                                 | "analysis.route"
+                                | "analysis.simulate"
                                 | "labels.convert"
                                 | "labels.report"
                                 | "style.apply"
@@ -851,7 +854,7 @@ mod identify_tests {
         std::fs::write(dir.path().join("aeti.tif.aux.xml"), sidecar).unwrap();
         let mut s = Session::new(rustgis_engine::Project::default());
         s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
-        let shown = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().in_physical_units;
+        let shown = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap().in_physical_units;
         let mut server = Server::new(true);
         server.full_access = true;
         let scope = server.scope(&s);

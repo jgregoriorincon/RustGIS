@@ -147,6 +147,10 @@ pub struct Workflow {
     /// The Line Of Sight section's latest run: only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
     sight_request: u64,
+    /// The Simulation section's latest run, and whether it is still going: only its answer may be
+    /// shown there.
+    #[cfg(not(target_arch = "wasm32"))]
+    simulate_request: (u64, bool),
     /// The Georeference section's latest attempt (Check Fit, Compare All or Apply, a refused one too):
     /// only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
@@ -317,6 +321,17 @@ pub(crate) fn forget_route(workflow: &mut Workflow) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         workflow.route_request = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = workflow;
+}
+
+/// Leaves a simulation under way to itself: how it ends isn't shown in a project opened since, nor
+/// over a later run whose values were refused.
+pub(crate) fn forget_simulation(workflow: &mut Workflow) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        workflow.simulate_request = (workflow.simulate_request.0.wrapping_add(1), false);
     }
     #[cfg(target_arch = "wasm32")]
     let _ = workflow;
@@ -591,7 +606,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
         .and_then(|r| r.georef.as_ref())
         .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
         .and_then(|(_, _, fit)| fit.as_ref().ok().cloned());
-    let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.data.as_ref());
+    let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.preview_ok("showing the raster workflow form"));
     let image_at = |col: f64, row: f64| {
         if let Some(fit) = &kept {
             return fit.lonlat_of(col, row);
@@ -737,8 +752,7 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
     }
     // A read that failed says why, rather than sounding like a wait.
     let r = raster
-        .data
-        .as_ref()
+        .preview_ok("mapping a screen click to the scan's original grid")
         .ok_or_else(|| raster.error.clone().unwrap_or_else(|| tl!("The layer's pixels aren't read yet").to_string()))?;
     r.pixel_position(c)
         .filter(|(col, row)| (0.0..f64::from(r.width)).contains(col) && (0.0..f64::from(r.height)).contains(row))
@@ -1202,7 +1216,7 @@ pub(crate) fn georef_drag_target(app: &RustGisApp) -> Option<(u64, u64, bool, us
     let layer = georef_active_raster(app)?;
     let raster = layer.raster.as_ref()?;
     // The pixels' address stands for the placement: an Apply that replaces the fit puts other pixels on the same layer.
-    let pixels = raster.data.as_ref().map_or(0, |d| std::sync::Arc::as_ptr(d) as usize);
+    let pixels = raster.preview_ok("tracking the displayed pixel allocation").map_or(0, |d| std::sync::Arc::as_ptr(d) as usize);
     Some((app.session.map().instance_id(), layer.instance_id(), raster.georef.is_some(), pixels))
 }
 
@@ -1415,7 +1429,7 @@ fn georef_pick(app: &mut RustGisApp) {
     // Another map or a replacement raster may share a name and grid, and a reload or another time
     // step may give the layer another grid, or other pixels on the same one.
     let active = georef_active_raster(app);
-    let pixels = active.and_then(|l| l.raster.as_ref()?.data.as_ref());
+    let pixels = active.and_then(|l| l.raster.as_ref()?.preview_ok("showing the active raster's bands"));
     let grid = pixels.map(|r| (r.file_grid(), r.file_pixels(), r.file_origin(), r.transform));
     let target = (app.session.map().instance_id(), active.map(rustgis_engine::map::Layer::instance_id), grid);
     let loaded = pixels.map(std::sync::Arc::downgrade).unwrap_or_default();
@@ -1680,7 +1694,7 @@ fn convert_layer(app: &mut RustGisApp) -> Result<(), String> {
 
 /// Runs a workflow's command: on the desktop the slow ones on a thread of their own
 /// ([`background`]), Line Of Sight over a raster read in place once its file is read on one
-/// (#4597), the rest here.
+/// (#4597), Simulation once its points are made on one (#5622), the rest here.
 fn run(app: &mut RustGisApp, id: &str, p: Value) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((command, name)) = background(id) {
@@ -1699,7 +1713,28 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) {
             return;
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "analysis.simulate" {
+        let request = app.workflow.simulate_request.0.wrapping_add(1);
+        app.workflow.simulate_request = (request, true);
+        (app.workflow.result, app.workflow.error) = (None, None);
+        // As above: the section hears how it went as it lands.
+        let _ = crate::readjob::run_workflow_simulation(app, p, request);
+        return;
+    }
     run_now(app, id, p);
+}
+
+/// Runs Simulation with the values typed. Values refused are the section's latest attempt too: how
+/// an older run ends doesn't replace what is said of them.
+fn run_simulation(app: &mut RustGisApp) {
+    match simulate_params(&app.workflow) {
+        Ok(p) => run(app, "analysis.simulate", p),
+        Err(e) => {
+            forget_simulation(&mut app.workflow);
+            app.workflow.error = Some(e);
+        }
+    }
 }
 
 /// Runs a workflow's command from outside the pane (the map's menu). On the desktop a slow one runs
@@ -1772,6 +1807,28 @@ pub(crate) fn sight_ran(app: &mut RustGisApp, request: u64, landed: crate::Lande
     } else {
         app.map.invalidate();
     }
+}
+
+/// Shows how the Simulation run numbered `request` went as its points land, while the section is
+/// open and has run no other since. The layer added already has the map drawn again off the window's
+/// thread, so it isn't invalidated here ([`route_ran`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn simulation_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    if app.workflow.simulate_request.0 != request {
+        return;
+    }
+    app.workflow.simulate_request.1 = false;
+    if app.workflow.section != "simulation" {
+        return;
+    }
+    let ran = match landed {
+        crate::Landed::Ran(ran) => ran,
+        crate::Landed::NotRun(why) => Err(why),
+    };
+    (app.workflow.result, app.workflow.error) = match ran {
+        Ok(made) => (Some(made), None),
+        Err(why) => (None, Some(why)),
+    };
 }
 
 /// Shows how a command run from `section` through the read queue went, or why it didn't run,
@@ -2495,7 +2552,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         .map()
                         .layer_by_name(n)
                         .and_then(|l| l.raster.as_ref())
-                        .and_then(|r| r.data.as_ref())
+                        .and_then(|r| r.preview_ok("listing workflow inputs"))
                         .and_then(|d| d.bands.first())
                         .map(|b| (b.stats.min, b.stats.max))
                         .unwrap_or((0.0, 1.0));
@@ -2552,8 +2609,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 .labelled_by(output_label.id);
             });
             let band_str = app.workflow.zonal_stats.bands.trim();
-            let raster_data =
-                app.session.map().layer_by_name(&app.workflow.layer).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref());
+            let raster_data = app
+                .session
+                .map()
+                .layer_by_name(&app.workflow.layer)
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|r| r.preview_ok("showing workflow input details"));
             let total_bands = raster_data.map_or(0, |d| d.band_count());
             let raster_ready = raster_data.is_some();
             let band_res = rustgis_engine::analysis::zonal_bands(&json!(band_str), total_bands);
@@ -2785,10 +2846,14 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.number2).hint_text(tl!("seed")).desired_width(60.0));
             });
             if ui.button(tl!("Run")).clicked() {
-                match simulate_params(&app.workflow) {
-                    Ok(p) => run(app, "analysis.simulate", p),
-                    Err(e) => app.workflow.error = Some(e),
-                }
+                run_simulation(app);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.workflow.simulate_request.1 {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tl!("Running…"));
+                });
             }
         }
         "profile" | "explore" => {
@@ -3651,7 +3716,9 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         let n = if *file {
             std::path::Path::new(n).file_stem().and_then(|f| f.to_str()).unwrap_or(n)
         } else {
-            map.layer_by_name(n).and_then(|l| l.raster.as_ref()?.data.as_ref()).map_or(n.as_str(), |r| r.name.as_str())
+            map.layer_by_name(n)
+                .and_then(|l| l.raster.as_ref()?.preview_ok("showing the source name"))
+                .map_or(n.as_str(), |r| r.name.as_str())
         };
         format!("{n}_mosaic")
     });
@@ -6618,7 +6685,7 @@ mod tests {
         let layer = app.session.map().layers.iter().rev().find(|l| l.is_raster()).unwrap().name.clone();
         // Cells of a viewshed worked out (not left no-data), and whether the strip's far end is.
         let worked = |app: &RustGisApp, name: &str| {
-            let r = app.session.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+            let r = app.session.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
             let n = (0..h as i64)
                 .flat_map(|row| (0..w as i64).map(move |col| (col, row)))
                 .filter(|&(c, rr)| r.value(0, c, rr).is_some())
@@ -6678,7 +6745,13 @@ mod tests {
     /// The first cell of a layer a command made.
     fn first_cell(app: &RustGisApp, made: &Value) -> f32 {
         let l = app.session.map().layer(made["layer"].as_u64().unwrap() as u32).unwrap();
-        l.raster.as_ref().and_then(|r| r.data.as_ref()).and_then(|d| d.bands.first()).and_then(|b| b.data.first()).copied().unwrap()
+        l.raster
+            .as_ref()
+            .and_then(|r| r.preview_ok("test fixture"))
+            .and_then(|d| d.bands.first())
+            .and_then(|b| b.data.first())
+            .copied()
+            .unwrap()
     }
 
     /// The Indices box sends each band in its own place (#4583): a token that isn't a whole number
@@ -6813,7 +6886,12 @@ mod tests {
         }
         for (text, width) in [("", 4), ("  ", 4), (" 4 ", 2)] {
             let r = app.session.run("raster.process", &box_with(text)).unwrap_or_else(|e| panic!("box {text:?}: {e}"));
-            let made = app.session.map().layer(r["layer"].as_u64().unwrap() as u32).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+            let made = app
+                .session
+                .map()
+                .layer(r["layer"].as_u64().unwrap() as u32)
+                .and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned())
+                .unwrap();
             assert_eq!(made.width, width, "box {text:?}");
         }
     }
@@ -6881,7 +6959,7 @@ mod tests {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.session.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
         let layer = app.session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
-        (layer.tiled, layer.data) = (true, Some(std::sync::Arc::new(held)));
+        (layer.tiled, layer.data) = (true, Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new(held))));
         let flat = dir.path().join("flat.tif");
         raster::cogwrite::write_file(&grid(64, vec![100.0; 64 * 64]), 0, &flat).unwrap();
         app.session.run("layer.addData", &json!({"path": flat.display().to_string()})).unwrap();
@@ -6930,6 +7008,69 @@ mod tests {
         assert!(e.contains("worker could not start"), "{e}");
         assert_eq!(app.session.map().layers.len(), 6, "a refused run adds no line");
         assert!(app.session.notices.iter().all(|n| n.loss() != Some(LossCode::ApproximatedOverview)), "{:?}", app.session.notices);
+    }
+
+    /// Simulation from the Workflows pane makes its points on a thread of its own (#5622): the
+    /// section shows the latest run's answer as it lands, and nothing in another section. A run
+    /// whose thread can't start is refused, not made on the frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_simulation_from_the_pane_runs_off_the_window() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let layers = app.session.map().layers.len();
+        let simulate = |app: &mut RustGisApp, name: &str| {
+            run(app, "analysis.simulate", json!({"layer": "Countries", "count": 1, "name": name}));
+        };
+        let landed = |app: &mut RustGisApp| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::readjob::land(app) {
+                assert!(std::time::Instant::now() < end, "the simulation never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the points to land
+            }
+        };
+        app.workflow.section = "simulation";
+        simulate(&mut app, "first");
+        assert_eq!(crate::readjob::under_way(&app), Some("Simulation"));
+        assert_eq!(app.session.map().layers.len(), layers, "nothing is added before it lands");
+        assert!(app.workflow.simulate_request.1 && app.workflow.result.is_none(), "it says Running…");
+        simulate(&mut app, "second");
+        landed(&mut app);
+        assert_eq!(app.session.map().layers.len(), layers + 2);
+        assert!(!app.workflow.simulate_request.1);
+        let second = app.session.map().layer_by_name("second").unwrap();
+        assert_eq!(app.workflow.result, Some(json!({"layer": second.id, "points": second.dataset.features.len()})));
+
+        simulate(&mut app, "third");
+        app.workflow.section = "explore";
+        landed(&mut app);
+        assert!(app.session.map().layer_by_name("third").is_some());
+        assert!(!app.workflow.simulate_request.1 && app.workflow.result.is_none() && app.workflow.error.is_none());
+
+        app.workflow.section = "simulation";
+        app.reads.fail_spawn = true;
+        simulate(&mut app, "refused");
+        assert!(app.workflow.error.as_ref().is_some_and(|e| e.contains("worker could not start")), "{:?}", app.workflow.error);
+        assert!(!app.workflow.simulate_request.1);
+        assert!(app.run("analysis.simulate", json!({"layer": "Countries"})).unwrap_err().contains("worker could not start"));
+        assert_eq!(app.session.map().layers.len(), layers + 3, "a refused run adds no points");
+
+        // Values refused while a run is going: it adds its points, and what is said of them stays.
+        app.reads.fail_spawn = false;
+        simulate(&mut app, "older");
+        app.workflow.number = "abc".into();
+        run_simulation(&mut app);
+        let refused = app.workflow.error.clone();
+        assert!(refused.is_some() && !app.workflow.simulate_request.1);
+        landed(&mut app);
+        assert!(app.session.map().layer_by_name("older").is_some());
+        assert_eq!((&app.workflow.result, &app.workflow.error), (&None, &refused));
+
+        // Another project opened meanwhile: its Simulation section shows nothing of this run.
+        simulate(&mut app, "left");
+        app.run("project.new", json!({})).unwrap();
+        landed(&mut app);
+        assert_eq!((app.workflow.simulate_request.1, &app.workflow.result, &app.workflow.error), (false, &None, &None));
     }
 
     /// A Script pane run works its tools out on a thread of its own: the results say Running…
@@ -8716,7 +8857,12 @@ mod tests {
         assert!(app.workflow.error.is_none(), "{:?}", app.workflow.error);
         // One layer more (east was read, not added), 15 cells across, west's cells where they overlap.
         assert_eq!(app.session.map().layers.len(), layers + 1);
-        let r = app.session.map().layer_by_name("joined").and_then(|l| l.raster.as_ref()?.data.clone()).expect("the mosaic");
+        let r = app
+            .session
+            .map()
+            .layer_by_name("joined")
+            .and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned())
+            .expect("the mosaic");
         assert_eq!((r.width, r.height), (15, 10));
         assert_eq!((r.bands[0].data[7], r.bands[0].data[12]), (1.0, 2.0));
         assert!(out.is_file());

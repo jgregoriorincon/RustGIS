@@ -155,12 +155,14 @@ enum Completion {
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
     WorkflowRoute(u64),
+    WorkflowSimulation(u64),
     WorkflowSight(u64),
     Profile(u64),
     WorkflowGeoref(u64),
     ImageGrid(u64),
     InfoChart(u64),
     DelimitedText(Box<crate::dialogs::CsvRetry>),
+    AddField(crate::table::RevealField),
     #[cfg(not(target_arch = "wasm32"))]
     TaskStep {
         task: String,
@@ -178,12 +180,14 @@ impl Completion {
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
             Self::WorkflowRoute(request) => crate::analysispane::route_ran(app, request, result),
+            Self::WorkflowSimulation(request) => crate::analysispane::simulation_ran(app, request, result),
             Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
             Self::Profile(request) => crate::workspacepanes::profile_ran(app, request, result),
             Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
             Self::DelimitedText(retry) => crate::dialogs::csv_add_landed(app, *retry, result),
+            Self::AddField(target) => crate::table::add_field_landed(app, target, result),
             #[cfg(not(target_arch = "wasm32"))]
             Self::TaskStep { task, step, request } => crate::workspacepanes::task_step_ran(app, &task, step, request, result),
         }
@@ -246,6 +250,11 @@ pub(crate) fn run_workflow_route(app: &mut RustGisApp, p: Value, request: u64) -
     run_presented(app, "analysis.route", p, Some(Completion::WorkflowRoute(request)), None, None)
 }
 
+/// Gives the simulated points to the Simulation section request that asked for them.
+pub(crate) fn run_workflow_simulation(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "analysis.simulate", p, Some(Completion::WorkflowSimulation(request)), None, None)
+}
+
 /// Gives a line of sight to the pane request that asked for it.
 pub(crate) fn run_workflow_sight(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "analysis.lineOfSight", p, Some(Completion::WorkflowSight(request)), None, None)
@@ -274,6 +283,11 @@ pub(crate) fn run_image_grid(app: &mut RustGisApp, p: Value, request: u64) -> Re
 /// file, explicit column picks, CRS, and separator if the background read fails.
 pub(crate) fn run_delimited_text(app: &mut RustGisApp, p: Value, retry: crate::dialogs::CsvRetry) -> Result<Value, String> {
     run_presented(app, "layer.addData", p, Some(Completion::DelimitedText(Box::new(retry))), None, None)
+}
+
+/// Runs `edit.addField` through the read queue and reveals the new column once it lands.
+pub(crate) fn run_add_field(app: &mut RustGisApp, p: Value, reveal: Option<crate::table::RevealField>) -> Result<Value, String> {
+    run_presented(app, "edit.addField", p, reveal.map(Completion::AddField), None, None)
 }
 
 /// Keeps a service layer's title and connection display name outside recorded parameters
@@ -364,6 +378,7 @@ fn run_presented(
                 | "profile.alongLine"
                 | "profile.alongSelected"
                 | "analysis.route"
+                | "analysis.simulate"
                 | "style.apply"
                 | "style.importQgis"
                 | "raster.georeference"
@@ -508,9 +523,12 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     };
     let params = params.clone();
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &params)).flatten();
-    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy" | "analysis.route")
-        .then(|| app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
-        .flatten();
+    let layer =
+        matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy" | "analysis.route" | "analysis.simulate")
+            .then(|| {
+                app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone()))
+            })
+            .flatten();
     let what =
         layer.as_ref().map(|(_, name)| name.clone()).or_else(|| archive.as_ref().map(|(_, tile)| tile.name.clone())).unwrap_or_default();
     let asked = Asked {
@@ -613,6 +631,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "analysis.route") => tl_raw!("Network Analysis"),
+        (true, "analysis.simulate") => tl_raw!("Simulation"),
         (true, "labels.report") => tl_raw!("Label Report"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
@@ -625,6 +644,8 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
+        (true, "ee.add") => tl_raw!("Add Earth Engine Layer"),
+        (true, "ee.renew") => tl_raw!("Renew Earth Engine Layer"),
         (true, "info.fileLayers") => tl_raw!("List Layers in File"),
         (true, "edit.previewShapeConversion") => tl_raw!("Preview Shape Conversion"),
         (true, "raster.imageGrid") => tl_raw!("Original Image Grid"),
@@ -1485,7 +1506,7 @@ mod tests {
             let mut ds = Dataset::new("t", geometry, vec![Field::new("n", FieldType::Integer)]);
             for i in 0..3u32 {
                 let at = (geometry == GeometryType::Point).then(|| Geometry::Point(rustgis_engine::geom::Coord::new(f64::from(i), 1.0)));
-                ds.features.push_row(Feature { id: u64::from(i) + 1, geometry: at, attrs: vec![V::Int(i64::from(i))] });
+                ds.features.push_row(Feature::new(u64::from(i) + 1, at, vec![V::Int(i64::from(i))]));
             }
             base64::engine::general_purpose::STANDARD.encode(rustgis_engine::data::source::parquet::write(&ds).unwrap())
         };
@@ -3895,6 +3916,50 @@ mod tests {
         }
     }
 
+    /// Earth Engine is asked off the window's thread, with the read queue's progress and Cancel, for
+    /// the interface and an attached agent alike, and never here when no thread starts. Signed out,
+    /// the worker says so before any request.
+    #[test]
+    fn earth_engine_is_asked_on_the_read_queue_for_ui_and_relay() {
+        use std::io::{BufRead, BufReader};
+        let p = json!({"expression": {"result": "0", "values": {"0": {"constantValue": 1}}}});
+        let said = "sign in to Earth Engine first (ee.signIn)";
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        assert_eq!(app.run("ee.add", p.clone()).unwrap(), json!({"started": "Add Earth Engine Layer"}));
+        landed(&mut app, 60);
+        assert!(app.session.notices.iter().any(|n| n.error && n.text.contains(said)), "{:?}", app.session.notices);
+
+        let (relay, _grant, client, ahead) = paused_relay(&mut app, relay_command(1, "ee.add", p.clone()));
+        admitted(&mut app, ahead, relay.clone());
+        landed(&mut app, 60);
+        let mut text = String::new();
+        BufReader::new(client).read_line(&mut text).unwrap();
+        assert!(text.contains(said), "{text}");
+        relay.stop();
+
+        // Refused at once, not queued to be tried again later on the window's thread.
+        let refused = app.run("ee.add", json!({"asset": "A/b", "bbox": [170, 0, -170, 10], "cellSize": 1})).unwrap_err();
+        assert!(refused.contains("bbox") && !crate::readjob::busy(&app), "{refused}");
+
+        // Command Search gives no parameters: the map's only layer is renewed.
+        let mut tile = rustgis_engine::map::TileLayer::new(
+            "A",
+            rustgis_engine::map::TileKind::Raster,
+            "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m/tiles/{z}/{x}/{y}",
+        );
+        tile.earth_engine =
+            Some(std::sync::Arc::new(rustgis_engine::map::tiles::EarthEngineSource { asset: Some("A/b".into()), ..Default::default() }));
+        app.session.map_mut().tiles = vec![tile];
+        let before = app.session.notices.iter().filter(|n| n.text.contains(said)).count();
+        assert_eq!(app.run_by_user("ee.renew", Value::Null).unwrap(), json!({"started": "Renew Earth Engine Layer"}));
+        landed(&mut app, 60);
+        assert_eq!(app.session.notices.iter().filter(|n| n.text.contains(said)).count(), before + 1);
+
+        app.reads.fail_spawn = true;
+        assert!(app.run("ee.add", p).unwrap_err().contains("background worker could not start"));
+    }
+
     /// UI and direct relay routing requests run off the window thread, handle queued back-to-back
     /// requests safely, and refuse when the background worker cannot start.
     #[test]
@@ -3976,6 +4041,28 @@ mod tests {
         assert!(h.state().session.map().layer_by_name("R_ui").is_some());
         h.step();
         assert!(h.state().map.drawing(), "landing a route triggers an off-thread map redraw");
+    }
+
+    /// Simulation asked for over MCP is made on the read queue and answered once its points are
+    /// added, as one Undo step (#5622).
+    #[test]
+    fn simulation_uses_the_read_queue_for_relay() {
+        use std::io::{BufRead, BufReader};
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let (layers, undo) = (app.session.map().layers.len(), app.session.undo_depth());
+        let asked = json!({"layer": "Countries", "count": 1, "name": "Dots"});
+        let (relay, _grant, client, ahead) = paused_relay(&mut app, relay_command(1, "analysis.simulate", asked));
+        admitted(&mut app, ahead, relay.clone());
+        assert_eq!(app.session.map().layers.len(), layers, "nothing is added before it lands");
+        landed(&mut app, 60);
+        assert_eq!((app.session.map().layers.len(), app.session.undo_depth()), (layers + 1, undo + 1));
+        let mut text = String::new();
+        BufReader::new(client).read_line(&mut text).unwrap();
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("points"), "{answer}");
+        relay.stop();
     }
 
     /// Topology's worker is used by both UI and scoped relay paths, with no inline spawn fallback.

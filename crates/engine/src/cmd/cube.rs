@@ -639,7 +639,9 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
         for (k, v) in list.iter().enumerate() {
             let id = s.layer_id(&json!({ "layer": v }))?;
             let l = s.map().layer(id).ok_or("no such layer")?;
-            let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster read into the map", l.name))?;
+            let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, "building a time cube from the held grid", || {
+                format!("{} isn't a raster read into the map", l.name)
+            })?;
             if band >= r.bands.len() {
                 return Err(format!("{} has {} bands", l.name, r.bands.len()));
             }
@@ -707,7 +709,9 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
     }
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster", l.name))?;
+    let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, "building a time cube from the held grid", || {
+        format!("{} isn't a raster", l.name)
+    })?;
     if r.bands.len() < needs.min_dates {
         return Err(format!(
             "{} has {} band(s): a {what}'s cube is a raster of {} bands or more (a date each), a Zarr variable with a time dimension, or \"layers\"",
@@ -3421,6 +3425,52 @@ fn reduce_cmd(s: &mut Session, p: &Value) -> CmdResult {
     told_end(s.long_runs, "cube.reduce", added)
 }
 
+/// The executor's pure precedence, shared before either planning or I/O-capable cube assembly.
+#[derive(Clone, Copy)]
+enum CubeChoice<'a> {
+    Layers(&'a Value),
+    Collection,
+    Zarr { layer: Option<u32> },
+    Bands(u32),
+}
+/// Purely chooses layer-array, STAC, Zarr or primary-band precedence; it never opens a source.
+fn cube_choice<'a>(input: &impl super::InputSource, p: &'a Value) -> Result<CubeChoice<'a>, String> {
+    let context = input.input_context();
+    let s = &context;
+    let given = |k| p.get(k).is_some_and(|v| !v.is_null());
+    if let Some(layers) = p.get("layers").filter(|v| !v.is_null()) {
+        return Ok(CubeChoice::Layers(layers));
+    }
+    if given("collection") {
+        return Ok(CubeChoice::Collection);
+    }
+    if given("path") || given("url") {
+        return Ok(CubeChoice::Zarr { layer: None });
+    }
+    let id = s.layer_id(p)?;
+    let zarr = s
+        .map()
+        .layer(id)
+        .and_then(|l| l.raster.as_ref())
+        .is_some_and(|r| r.time_zarr.is_some() || r.subdataset.as_deref().is_some_and(|d| d.contains('[')));
+    Ok(if zarr { CubeChoice::Zarr { layer: Some(id) } } else { CubeChoice::Bands(id) })
+}
+/// Binds the chosen in-project cube inputs and leaves explicit external locations in frozen parameters.
+fn cube_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let s = input;
+    let ids = match cube_choice(input, p)? {
+        CubeChoice::Layers(list) => list
+            .as_array()
+            .ok_or("layers is a list of raster layers")?
+            .iter()
+            .map(|v| s.layer_id(&json!({"layer":v})))
+            .collect::<Result<Vec<_>, _>>()?,
+        CubeChoice::Zarr { layer: Some(id) } | CubeChoice::Bands(id) => vec![id],
+        CubeChoice::Collection | CubeChoice::Zarr { layer: None } => Vec::new(),
+    };
+    Ok(super::Inputs::layers(ids.iter().filter_map(|id| s.map().layer(*id)).map(|l| (s.map(), l))))
+}
+
 #[cfg(test)]
 mod tests {
     /// Things read one after another with callbacks (#3883): each placed in turn whether answered
@@ -4023,50 +4073,4 @@ mod tests {
         let e = super::classes_over(&totals, &[], 49).unwrap_or_default();
         assert!(e.contains("50 cells × classes across the groups being read, more than 49"), "{e}");
     }
-}
-
-/// The executor's pure precedence, shared before either planning or I/O-capable cube assembly.
-#[derive(Clone, Copy)]
-enum CubeChoice<'a> {
-    Layers(&'a Value),
-    Collection,
-    Zarr { layer: Option<u32> },
-    Bands(u32),
-}
-/// Purely chooses layer-array, STAC, Zarr or primary-band precedence; it never opens a source.
-fn cube_choice<'a>(input: &impl super::InputSource, p: &'a Value) -> Result<CubeChoice<'a>, String> {
-    let context = input.input_context();
-    let s = &context;
-    let given = |k| p.get(k).is_some_and(|v| !v.is_null());
-    if let Some(layers) = p.get("layers").filter(|v| !v.is_null()) {
-        return Ok(CubeChoice::Layers(layers));
-    }
-    if given("collection") {
-        return Ok(CubeChoice::Collection);
-    }
-    if given("path") || given("url") {
-        return Ok(CubeChoice::Zarr { layer: None });
-    }
-    let id = s.layer_id(p)?;
-    let zarr = s
-        .map()
-        .layer(id)
-        .and_then(|l| l.raster.as_ref())
-        .is_some_and(|r| r.time_zarr.is_some() || r.subdataset.as_deref().is_some_and(|d| d.contains('[')));
-    Ok(if zarr { CubeChoice::Zarr { layer: Some(id) } } else { CubeChoice::Bands(id) })
-}
-/// Binds the chosen in-project cube inputs and leaves explicit external locations in frozen parameters.
-fn cube_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    let s = input;
-    let ids = match cube_choice(input, p)? {
-        CubeChoice::Layers(list) => list
-            .as_array()
-            .ok_or("layers is a list of raster layers")?
-            .iter()
-            .map(|v| s.layer_id(&json!({"layer":v})))
-            .collect::<Result<Vec<_>, _>>()?,
-        CubeChoice::Zarr { layer: Some(id) } | CubeChoice::Bands(id) => vec![id],
-        CubeChoice::Collection | CubeChoice::Zarr { layer: None } => Vec::new(),
-    };
-    Ok(super::Inputs::layers(ids.iter().filter_map(|id| s.map().layer(*id)).map(|l| (s.map(), l))))
 }

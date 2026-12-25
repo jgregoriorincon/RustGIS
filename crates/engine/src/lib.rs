@@ -546,6 +546,12 @@ pub(crate) fn ignored_keys(name: &str, unknown: Vec<&str>, known: &[&str]) -> Op
     Some(format!("{name} ignores {} (it reads {reads})", rustgis_analysis::quoted_keys(unknown)))
 }
 
+/// The warning for unread command parameters, shared by direct calls and saved task steps.
+fn command_ignored_params(spec: &CommandSpec, params: &Value) -> Option<String> {
+    let (unknown, known) = unread_command_keys(spec, params)?;
+    ignored_keys(spec.id, unknown, &known)
+}
+
 /// The keys of `params` that command `spec` doesn't read, with the keys it declares, or None
 /// when `params` isn't an object or `spec`'s parameters are free-form.
 fn unread_command_keys<'a>(spec: &CommandSpec, params: &'a Value) -> Option<(Vec<&'a str>, Vec<&'static str>)> {
@@ -3022,9 +3028,7 @@ impl Session {
         if asked && self.policy_model_written() {
             return self.unread_refusal(spec.id, params).map_or(Ok(()), Err);
         }
-        if let Some((unknown, known)) = unread_command_keys(spec, params)
-            && let Some(said) = ignored_keys(spec.id, unknown, &known)
-        {
+        if let Some(said) = command_ignored_params(spec, params) {
             self.warn(said);
         }
         Ok(())
@@ -4227,15 +4231,10 @@ impl Session {
                 {
                     address_errors.push(&error, layer.name.clone());
                 }
-                // Values in date fields that weren't dates, once for a layer read in place.
+                // Values that couldn't be read as their field's type, once for a layer read in place.
                 let (unread, rounded) = layer.source.as_mut().map(|source| source.take_unread_dates()).unwrap_or_default();
-                if let Some(note) = unread {
-                    dates.push(note.map_text(|note| {
-                        format!(
-                            "{}: some values in its date fields aren't dates and show as empty (Load All Features counts them all); so far, {note}",
-                            layer.name
-                        )
-                    }));
+                if let Some((note, lead)) = unread {
+                    dates.push(note.map_text(|note| format!("{}: {lead} (Load All Features counts them all); so far, {note}", layer.name)));
                 }
                 if let Some(note) = rounded {
                     dates.push(note.map_text(|note| {
@@ -5477,6 +5476,76 @@ impl Session {
                 (lost > 0).then_some((code, lost))
             })
             .collect()
+    }
+
+    /// What this copy of a session said, for the session its work lands in: call it wherever a
+    /// worker hands back its notices, never `notices` itself, which holds only the last 200.
+    /// `what` names the work in the counts of [`Session::said_since`]. The copy starts afresh, so
+    /// a second call gives only what it says after this one, and a [`Session::notice_mark`] taken
+    /// before is no longer valid. A count is one notice where it lands, so
+    /// [`Session::losses_given`] there grows by one for it, not by the number it names.
+    pub(crate) fn take_said(&mut self, what: notice_text::NoticeText) -> Vec<Notice> {
+        let said = self.said_since(0, &[], what);
+        self.forget_said();
+        said
+    }
+
+    /// Forgets what this copy of a session has said so far, counts included.
+    pub(crate) fn forget_said(&mut self) {
+        self.notices.clear();
+        self.notices_given = 0;
+        self.losses_given.clear();
+    }
+
+    /// The notices kept since `mark`, then a count for each loss code whose notices the queue let
+    /// go ([`Session::losses_not_kept`]), said as that loss, and one for the other notices it let
+    /// go. Last, so the session they land in, which keeps as many, doesn't let the counts go first.
+    pub(crate) fn said_since(
+        &self,
+        mark: u64,
+        given_before: &[(rustgis_data::loss::LossCode, u64)],
+        what: notice_text::NoticeText,
+    ) -> Vec<Notice> {
+        use notice_text::NoticeText;
+        let count = |text: NoticeText, loss| {
+            let text = text.redacted();
+            Notice {
+                text: Self::redacted(&text.english()).into_string(),
+                error: false,
+                localized: Some(text),
+                severity: rustgis_data::diagnostics::Severity::Warning,
+                written: false,
+                loss,
+                reliefs: Vec::new(),
+                record: None,
+                command: None,
+                failed: None,
+            }
+        };
+        let mut said = self.notices_since(mark).to_vec();
+        let mut others = self.notices_given().saturating_sub(mark).saturating_sub(said.len() as u64);
+        for (code, lost) in self.losses_not_kept(mark, given_before) {
+            others = others.saturating_sub(lost);
+            let spec = code.spec();
+            let text = NoticeText::format(
+                "{what}: {count} earlier notice(s) of a loss aren't shown ({code}): {meaning}",
+                [
+                    ("what", what.clone()),
+                    ("count", lost.to_string().into()),
+                    ("code", spec.id.to_string().into()),
+                    ("meaning", NoticeText::term(spec.meaning)),
+                ],
+            );
+            said.push(count(text, Some(code)));
+        }
+        if others > 0 {
+            let text = NoticeText::format(
+                "{what}: {count} earlier notice(s) aren't shown",
+                [("what", what), ("count", others.to_string().into())],
+            );
+            said.push(count(text, None));
+        }
+        said
     }
 
     /// The notices given since `mark` was taken (those still kept): what a command said beside its

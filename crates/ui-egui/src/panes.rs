@@ -1444,7 +1444,8 @@ fn selection_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     let name = row_name(ui, crate::i18n::shaped(&l.name), regular(12.5), ui.available_width() - 48.0 - 8.0 - counted);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), name.row_h), Sense::click());
     let cy = r.min.y + 13.0;
-    if app.ui.layer_picked.contains(&l.id) {
+    let picked = app.ui.layer_picked.contains(&l.id);
+    if picked {
         ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), CornerRadius::same(5), t.selection);
     } else if resp.hovered() {
         ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), CornerRadius::same(5), t.hover);
@@ -1471,8 +1472,9 @@ fn selection_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         if clear.on_hover_text(tl!("Clear selection")).clicked() {
             let _ = app.run("select.rows", json!({"layer": l.id, "rows": []}));
         }
-        let g = ui.painter().layout_no_wrap(count.to_string(), regular(12.0), t.text_dim);
-        ui.painter().galley(pos2(cr.min.x - 4.0 - g.size().x, cy - g.size().y / 2.0), g, t.text_dim);
+        let ink = t.row_dim(picked);
+        let g = ui.painter().layout_no_wrap(count.to_string(), regular(12.0), ink);
+        ui.painter().galley(pos2(cr.min.x - 4.0 - g.size().x, cy - g.size().y / 2.0), g, ink);
     }
     let elided = name.elided;
     name.paint(ui, r, r.min.x + 48.0, color);
@@ -2473,7 +2475,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         app.ui.open_right(RightPane::Symbology);
     }
     let tip = match &l.raster {
-        Some(rl) => match &rl.data {
+        Some(rl) => match rl.preview_ok("showing layer properties") {
             Some(d) => crate::i18n::fmt(
                 "Raster · {w} × {h} · {n} bands · {renderer}",
                 &[
@@ -5691,6 +5693,14 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     }
                     continue;
                 }
+                // Back to the type the layer already has (any kind, not only Graduated): drop the
+                // unapplied Unique Values choice and any failed-switch retry without re-running
+                // layer.symbology.
+                if app.ui.symbology_pending.is_some() && cur_kind == *label {
+                    app.ui.symbology_pending = None;
+                    clear_pending_symbology(ui.ctx());
+                    continue;
+                }
                 match app.run("layer.symbology", json!({"type": code})) {
                     Err(error) => {
                         let pending = PendingSymbology {
@@ -6657,7 +6667,7 @@ fn classify_class_bounds(rl: &rustgis_engine::map::RasterLayer, band: usize, bre
         masked
             .as_ref()
             .and_then(|m| m.first())
-            .or_else(|| rl.data.as_ref().and_then(|r| r.bands.get(band)).map(|b| &b.stats))
+            .or_else(|| rl.preview_ok("statistics for the legend").and_then(|r| r.bands.get(band)).map(|b| &b.stats))
             .map(|s| s.min)
             .unwrap_or(0.0)
     } else {
@@ -9644,7 +9654,7 @@ pub(crate) fn raster_reading(rl: &rustgis_engine::map::RasterLayer) -> &'static 
 }
 
 fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens) {
-    let Some(d) = &rl.data else {
+    let Some(d) = rl.preview_ok("showing raster bands in the pane") else {
         // Its pixels are on their way until they land, or fail (said why).
         match &rl.error {
             None if rl.loading() => {
@@ -9808,7 +9818,7 @@ mod relief_row {
 fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     ui.label(egui::RichText::new(crate::i18n::shaped(&l.name)).font(semibold(14.0)));
     let Some(rl) = l.raster.clone() else { return };
-    let Some(d) = rl.data.clone() else {
+    let Some(d) = rl.preview_ok("statistics for the pane").cloned() else {
         // Its pixels are on their way until they land, or fail (as Details says).
         if rl.loading() {
             ui.label(egui::RichText::new(raster_reading(&rl)).color(t.text_dim));
@@ -11271,6 +11281,27 @@ pub(crate) mod tests {
         let input = app.session.map().layer_by_name(&app.gp.values["input"]).unwrap();
         assert_eq!(input.geometry_type(), GeometryType::Point);
         assert!(!app.gp.values.contains_key("grid"));
+    }
+
+    /// #5529: the grey count on the highlighted row is hard to read on the selection's bar.
+    #[test]
+    fn a_highlighted_layers_selected_count_is_in_the_normal_colour() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            let mut app = RustGisApp::with_sample();
+            app.ui.layers_view = LayersView::Selection;
+            app.run("select.rows", json!({"layer": "Countries", "rows": [0], "mode": "new"})).unwrap();
+            app.run("select.rows", json!({"layer": "Cities", "rows": [0, 1], "mode": "add"})).unwrap();
+            app.run("layer.select", json!({"layer": "Countries"})).unwrap();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(300.0, 700.0))
+                .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
+                .build_ui_state(move |ui, app: &mut RustGisApp| contents(app, ui, &t), app);
+            h.run_steps(3);
+            let inks = crate::widgets::text_inks(h.output(), egui::Rect::EVERYTHING);
+            let count = |n: &str| inks.iter().filter(|(s, _)| s == n).map(|(_, ink)| *ink).collect::<Vec<_>>();
+            assert_eq!(count("2"), [t.text_dim], "not highlighted, dark: {}", t.dark);
+            assert_eq!(count("1"), [t.text], "highlighted, dark: {}", t.dark);
+        }
     }
 
     /// Two rows of the stroke editor committed in one frame both keep theirs: each change is the
@@ -13279,7 +13310,7 @@ pub(crate) mod tests {
     fn a_tile_layer_is_listed_and_moved_among_the_layers() {
         let _turn = crate::fetching::turn();
         use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
+        let mut app = RustGisApp::with_four_layer_sample();
         for c in ["Cities", "Countries"] {
             app.run("layer.expand", json!({"layer": c, "on": false})).unwrap();
         }
@@ -13565,7 +13596,7 @@ pub(crate) mod tests {
     #[test]
     fn nested_groups_list_indented_and_take_drops_and_outline_keys() {
         use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
+        let mut app = RustGisApp::with_four_layer_sample();
         app.run("group.add", json!({"name": "Base", "layers": ["Rivers", "Lakes", "Countries"]})).unwrap();
         app.run("group.add", json!({"name": "Water", "parent": "Base", "layers": ["Rivers", "Lakes"]})).unwrap();
         let (base, water) = {
@@ -13890,6 +13921,58 @@ pub(crate) mod tests {
         let rows = stacked.with_size_legend(Vec::new());
         let shown = rows.first().map(|e| Stack::of(&stacked, &e.strokes, &e.fills).strokes.to_vec()).unwrap_or_default();
         assert!(!shown.is_empty() && shown.iter().all(|st| st.width == Some(0.0)), "{shown:?}");
+    }
+
+    /// Graduated clicked again before Unique Values is applied leaves the layer as it was (#5536).
+    #[test]
+    fn graduated_after_an_unapplied_unique_keeps_its_classes() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        let id = layer(&app, "Countries");
+        app.session.active_layer = Some(id);
+        app.run("layer.symbology", json!({"layer": id, "type": "graduated", "field": "pop_est", "classes": 7})).unwrap();
+        let before = app.session.map().layer(id).unwrap().renderer.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                symbology(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Unique Values").click();
+        h.run_steps(3);
+        assert!(h.state().ui.symbology_pending.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Graduated Colors").click();
+        h.run_steps(3);
+        assert!(h.state().ui.symbology_pending.is_none());
+        assert_eq!(h.state().session.map().layer(id).unwrap().renderer, before);
+    }
+
+    /// Returning to the layer's current type while Unique Values is pending also clears any
+    /// failed-switch retry error and field picker, leaving the renderer and undo stack unchanged.
+    #[test]
+    fn returning_to_applied_type_clears_failed_switch_retry() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = symbology_retry_harness();
+        let id = layer(h.state(), "retry");
+        let before = h.state().session.map().layer(id).unwrap().renderer.clone();
+        let undo = h.state().session.undo_depth();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Unique Values").click();
+        h.run_steps(3);
+        assert!(h.state().ui.symbology_pending.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Graduated Colors").click();
+        h.run_steps(3);
+        assert!(pending_symbology(h.state(), &h.ctx).is_some());
+        assert!(h.query_all_by_label("'a_empty' has no numeric values").next().is_some());
+        assert!(h.query_all_by_label("Choose a field to apply this renderer:").next().is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Single Symbol").click();
+        h.run_steps(3);
+        assert!(h.state().ui.symbology_pending.is_none());
+        assert!(pending_symbology(h.state(), &h.ctx).is_none());
+        assert_eq!(h.state().session.map().layer(id).unwrap().renderer, before);
+        assert_eq!(h.state().session.undo_depth(), undo);
+        assert!(h.query_all_by_label("Choose a field to apply this renderer:").next().is_none());
     }
 
     /// A size field with no usable automatic range still exposes bounds and can be applied,
@@ -16376,7 +16459,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let id = app.session.map_mut().add_raster("Hazard", rl);
 
@@ -16520,7 +16603,7 @@ mod install_completion_tests {
         let r2 =
             Raster::new("Hazard2", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl2 = RasterLayer::from_path(r2, "hazard2.tif");
-        rl2.style.renderer = unique_values(rl2.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl2.style.renderer = unique_values(rl2.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: map2_orig_values, .. } = &rl2.style.renderer else { panic!("unique expected") };
         let map2_orig_color = map2_orig_values[2].1;
         let mut map2 = rustgis_engine::map::Map::new("Second");
@@ -16585,7 +16668,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[1].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -16674,7 +16757,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[1].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -16782,7 +16865,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Land", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "land.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[0].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -16994,7 +17077,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Classes", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "classes.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let id = app.session.map_mut().add_raster("Classes", rl);
 

@@ -480,6 +480,10 @@ FROM read_parquet('s3://overturemaps-us-west-2/release/2026-09-23.1/theme=places
 WHERE bbox.xmin BETWEEN -83.95 AND -83.89 AND bbox.ymin BETWEEN 35.94 AND 35.98
 ```
 
+A KML read with `ST_Read`, including one inside a KMZ (`/vsizip/places.kmz/doc.kml`), may give only
+each placemark's name and description, without its ExtendedData fields; `layer.addSql` says so.
+**Add Data** reads those fields, up to its size limit.
+
 The first geometry column becomes the layer's geometry; other columns become its attributes (types
 RustGIS doesn't read, such as lists, as text). `DATE` columns become dates, `TIMESTAMP` columns
 date-times without a zone and `TIMESTAMPTZ` columns instants in UTC; a `TIMESTAMP_NS` is a
@@ -1962,7 +1966,7 @@ rustgis-cli run --data Reflectance.tif --cmd 'share.exportRaster={"layer":"Refle
 
 GeoTIFFs may be regular or cloud-optimised: grey, RGB(A), palette (coloured by the file's colour
 table, as land cover such as the NLCD is) or multiband, of any pixel type, tiled or striped, and
-compressed with Deflate, LZW, PackBits, JPEG, Zstandard or LERC (alone, or wrapped in Deflate or
+compressed with Deflate, LZW, PackBits, JPEG, WebP, Zstandard or LERC (alone, or wrapped in Deflate or
 Zstandard, as GDAL writes it; samples LERC marks invalid are no-data, and an alpha GDAL kept as
 LERC's mask is put back). JPEG-compressed YCbCr images are shown
 as RGB; other YCbCr and CMYK images aren't read. A rotated or skewed image is resampled (nearest pixel)
@@ -2651,10 +2655,15 @@ the styles without what they use. Other style files are written as before.
 Packages are zip files. Project and map packages can newly embed a combined 512 MiB of linked
 raster files on the desktop (128 MiB in the web app); a raster that doesn't fit stays linked.
 Already embedded uploads are retained. Local streamed vector files, databases and web layers
-stay linked to their sources. A mobile map package keeps only the visible layers (and, still hidden,
-the layers that mask them) and simplifies their geometry, for phones and tablets; what simplifying changes or leaves alone (a latitude past a pole
-taken as the pole, a one-vertex line part left out, a feature left as it was or too intricate to
-simplify whole) is said, as Simplify says it. Styles can also be imported from the layers of a
+stay linked to their sources. A mobile map package keeps visible layers and the hidden layers
+that terrain, block diagrams, labels and masks depend on. Those layers stay hidden, but their
+data may be included in the package. Where a block needs a unique layer name, the package keeps matching
+layers together so a duplicate name stays ambiguous.
+
+For phones and tablets the package simplifies geometry. It reports what simplifying changes
+or leaves alone (a latitude past a pole taken as the pole, a one-vertex line part left out,
+a feature left as it was or too intricate to
+simplify whole), as Simplify does. Styles can also be imported from the layers of a
 layer file, map file or project. Data › Layer Templates adds empty layers with ready-made schemas
 (places, routes, areas, observations…) to draw into. Add Folder connects a folder to the Browser,
 which also lists the project's layouts, styles and tasks. A task's steps each run a command; New Task
