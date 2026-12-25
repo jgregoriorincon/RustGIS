@@ -5495,6 +5495,22 @@ mod tests {
         assert_eq!(app.workflow.layer, "picked");
     }
 
+    /// #5625: the notice of dropped typed points is for typed points only: a table with nothing typed (none, or blank rows)
+    /// goes with the project without a word.
+    #[test]
+    fn a_project_change_over_a_table_with_nothing_typed_says_nothing() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        georef_claim(&mut app);
+        app.workflow.georef.push((true, Default::default()));
+        let said = |app: &RustGisApp| app.session.notices.iter().any(|n| n.text.contains("typed control point"));
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        georef_claim(&mut app);
+        assert!(app.workflow.georef.is_empty());
+        assert!(!said(&app), "{:?}", app.session.notices);
+    }
+
     /// #5625: the section opened on a scan of a new project, with the pane not drawn since, doesn't ask about the old
     /// project's rows.
     #[test]
