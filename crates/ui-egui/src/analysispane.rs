@@ -668,20 +668,21 @@ fn georef_has_saved_points(app: &RustGisApp) -> bool {
 }
 
 /// Puts the active fitted scan's saved points in the table, in their own system and with their transformation, so an old
-/// fit that is refused can be made again with Apply (#5625). Only over an empty table: nothing typed is replaced.
+/// fit that is refused can be made again with Apply (#5625). Only over a table with nothing typed in it. The fit's output
+/// system, cell size and resampling stay as the pane has them.
 fn georef_load_saved(app: &mut RustGisApp) {
     if has_typed_points(&app.workflow) {
         return;
     }
-    let loaded = georef_saved_rows(app);
-    forget_georef_answer(&mut app.workflow);
-    let (rows, crs, label) = match loaded {
+    // A load that is refused changes nothing but the message: the answer shown and a fit running stay.
+    let (rows, crs, label) = match georef_saved_rows(app) {
         Ok(found) => found,
         Err(why) => {
             app.workflow.error = Some(why);
             return;
         }
     };
+    forget_georef_answer(&mut app.workflow);
     let w = &mut app.workflow;
     w.georef = rows;
     w.georef_table_crs = Some(crs);
@@ -5499,7 +5500,7 @@ mod tests {
         // A saved fit the table can't hold says why, and loads nothing (not a table with fewer points than the fit).
         app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["points"][2] = json!(["x", 1, 2, 3]);
         assert!(georef_saved_rows(&app).is_err());
-        let (kept, rows_before) = (app.workflow.georef.clone(), app.workflow.georef.len());
+        let kept = app.workflow.georef.clone();
         app.workflow.georef.clear();
         georef_load_saved(&mut app);
         assert!(
@@ -5508,7 +5509,6 @@ mod tests {
             app.workflow.error
         );
         app.workflow.georef = kept;
-        assert_eq!(rows_before, 4);
         // Typed points are not replaced.
         app.workflow.georef[0].1[2] = "11".into();
         let typed = app.workflow.georef.clone();
