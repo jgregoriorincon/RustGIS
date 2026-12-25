@@ -2844,10 +2844,11 @@ commands described here aren't on the tab or part of the extension, and run whet
   image point, then the map point) without adding a row; Esc, another tool or the button again ends it. A fit saved
   before RustGIS kept the file's own size can be picked and drawn only on a square scan; the pane says why
   when it draws no image points, and **Load Fit's Points** (shown while nothing is typed in the table) puts the
-  points it was fitted with back in it, with their system and transformation, so Apply makes the fit anew (as
-  every Apply does, with the output in the points' system, an automatic cell size and bilinear resampling: a fit made with
-  other output options loses them) If its file is missing on open the layer
-  opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
+  points it was fitted with back in it, with their system and transformation, so Apply makes the fit anew. Apply
+  sends no output system, cell size or resampling, so a transformation that warps puts the output in the points'
+  system, with an automatic cell size and bilinear resampling (nearest for a palette image): a fit made with other
+  output options loses them. If its file is missing on open the layer opens with a notice and no pixels; Repair
+  Data Source relinks it, keeping the fit.
   **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the

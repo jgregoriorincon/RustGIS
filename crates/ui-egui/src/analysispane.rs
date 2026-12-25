@@ -1262,6 +1262,8 @@ fn forget_other_projects_points(app: &mut RustGisApp) {
         let w = &mut app.workflow;
         forget_georef_answer(w);
         (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
+        // The layer the section showed is the closed project's too: a same-named raster of the new one isn't chosen by it.
+        w.layer.clear();
     }
     app.workflow.georef_project = Some(opened);
 }
@@ -5464,6 +5466,7 @@ mod tests {
         assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
         assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
         assert!(app.workflow.georef_table_crs.is_none());
+        assert!(app.workflow.layer.is_empty(), "{:?}: the closed project's layer name isn't kept", app.workflow.layer);
     }
 
     /// #5625: the section opened on a scan of a new project, with the pane not drawn since, doesn't ask about the old
