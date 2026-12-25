@@ -1225,6 +1225,12 @@ fn georef_claim(app: &mut RustGisApp) {
                 w.georef_gone = None;
                 w.layer = l.name.clone();
             }
+            // The map the points were typed for is gone (a new or another project): so are they. A layer removed from a map
+            // that stays keeps them, with the notice below.
+            None if !app.session.project.maps.iter().any(|m| m.instance_id() == key.0) => {
+                forget_georef_answer(w);
+                (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
+            }
             None if has_typed_points(w) => {
                 if owner_in_project {
                     w.georef_gone = None;
@@ -5381,6 +5387,24 @@ mod tests {
         let marks = georef_marks(&app);
         assert_eq!(marks[0].map, Some(image), "row 1's map point is where row 2's image point is");
         assert_eq!(georef_mark_at(&app, to_screen(image).unwrap(), to_screen), Some((1, false)));
+    }
+
+    /// #5625: a new project (or an opened one) has not the map the points were typed for: the table goes with it, where a
+    /// layer removed from a map that stays keeps the points, with the notice that their layer is gone.
+    #[test]
+    fn a_new_project_empties_the_georeference_table() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.run("layer.remove", json!({"layer": a})).unwrap();
+        georef_claim(&mut app);
+        assert!(has_typed_points(&app.workflow), "a removed layer keeps its points");
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        georef_claim(&mut app);
+        assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
+        assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
+        assert!(app.workflow.georef_table_crs.is_none());
     }
 
     /// #5625: a fitted scan's own points come back into an empty table, in their system and with their transformation, and
