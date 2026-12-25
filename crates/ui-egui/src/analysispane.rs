@@ -623,13 +623,25 @@ fn georef_saved_rows(app: &RustGisApp) -> Option<(GeorefRows, Crs, &'static str)
         .filter_map(|p| {
             let p = p.as_array()?;
             let cell = |i: usize| p.get(i)?.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string());
-            let on = p.get(4).and_then(Value::as_bool).unwrap_or(true);
+            // The engine reads a switch as true/false or 1/0 (`gcps`): a point saved as 0 stays off.
+            let on = match p.get(4) {
+                None => true,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => v.as_f64() == Some(1.0),
+            };
             Some((on, [cell(0)?, cell(1)?, cell(2)?, cell(3)?]))
         })
         .collect();
     let id = saved.get("transform").and_then(Value::as_str).unwrap_or("");
     let label = GEOREF_CHOICES.iter().find(|(_, i)| *i == id).map(|(label, _)| *label)?;
     (!rows.is_empty()).then_some((rows, crs, label))
+}
+
+/// Whether the active fitted scan's saved fit holds points to load: a cheap look, for the frame that draws the button.
+fn georef_has_saved_points(app: &RustGisApp) -> bool {
+    georef_active_raster(app)
+        .and_then(|l| l.raster.as_ref()?.georef.as_ref())
+        .is_some_and(|saved| saved.get("points").and_then(Value::as_array).is_some_and(|p| !p.is_empty()))
 }
 
 /// Puts the active fitted scan's saved points in the table, in their own system and with their transformation, so an old
@@ -643,7 +655,6 @@ fn georef_load_saved(app: &mut RustGisApp) {
     let w = &mut app.workflow;
     w.georef = rows;
     w.georef_table_crs = Some(crs);
-    w.georef_crs_pref = Some(crs);
     w.transform = label.into();
 }
 
@@ -2916,7 +2927,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
                 // A fitted scan's own points come back with one click, over an empty table only.
                 if !has_typed_points(&app.workflow)
-                    && georef_saved_rows(app).is_some()
+                    && georef_has_saved_points(app)
                     && ui
                         .button(tl!("Load Fit's Points"))
                         .on_hover_text(tl!("Fill the table with the points this scan was fitted with"))
@@ -5413,7 +5424,13 @@ mod tests {
     fn a_fitted_scans_points_can_be_loaded_back_into_an_empty_table() {
         let (mut app, id, dir) = fitted_plate("load-saved");
         app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // A point saved as 0 (a command, a script) is off, as the engine reads it.
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["points"][1]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(0));
         let (rows, crs, label) = georef_saved_rows(&app).expect("the fit holds its points");
+        assert!(rows[0].0 && !rows[1].0, "{rows:?}");
         assert_eq!((rows.len(), crs), (4, Crs::LonLat));
         georef_load_saved(&mut app);
         assert_eq!(app.workflow.georef, rows);
