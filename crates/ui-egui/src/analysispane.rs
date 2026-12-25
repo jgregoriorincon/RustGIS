@@ -590,7 +590,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     let kept = layer
         .and_then(|r| r.georef.as_ref())
         .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
-        .and_then(|(_, _, fit)| fit.clone().ok());
+        .and_then(|(_, _, fit)| fit.as_ref().ok().cloned());
     let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.data.as_ref());
     let image_at = |col: f64, row: f64| {
         if let Some(fit) = &kept {
@@ -718,8 +718,12 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
         }
         let id = layer.map(|l| l.id).ok_or_else(|| tl!("Choose a raster layer").to_string())?;
         // The pane's cached fit is used while it matches the layer's saved fit; otherwise the engine makes it for this click.
-        if let Some(kept) =
-            app.workflow.georef_kept.as_ref().filter(|(_, held, _)| raster.georef.as_ref() == Some(held)).and_then(|k| k.2.clone().ok())
+        if let Some(kept) = app
+            .workflow
+            .georef_kept
+            .as_ref()
+            .filter(|(_, held, _)| raster.georef.as_ref() == Some(held))
+            .and_then(|k| k.2.as_ref().ok().cloned())
         {
             return kept.file_of(c.x, c.y);
         }
