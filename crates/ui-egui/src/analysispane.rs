@@ -2994,7 +2994,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     && georef_has_saved_points(app)
                     && ui
                         .button(tl!("Load Fit's Points"))
-                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with. Apply then uses the points' system, an automatic cell size and bilinear resampling"))
+                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with. Apply then uses the points' system, an automatic cell size and bilinear resampling (nearest for a palette image)"))
                         .clicked()
                 {
                     georef_load_saved(app);
