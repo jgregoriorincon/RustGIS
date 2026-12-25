@@ -117,6 +117,8 @@ pub struct Workflow {
     georef_load_next: u64,
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
     georef_gone: Option<(u64, u64)>,
+    /// The project (`Session::opened`) the table's points were typed in: another one empties the table (#5625).
+    georef_project: Option<u64>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, PickedPixels, f64, f64)>,
     /// The row whose two points the Georeference pick is giving again (#5493): its two clicks (the image, then the map)
@@ -608,33 +610,54 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
 }
 
 /// The points the active fitted scan was fitted with, as table rows, the system they are in and the transformation's
-/// label: what Load Fit's Points puts back in the table (#5625). `None` for a scan with no saved fit or points.
-fn georef_saved_rows(app: &RustGisApp) -> Option<(GeorefRows, Crs, &'static str)> {
-    let saved = georef_active_raster(app)?.raster.as_ref()?.georef.as_ref()?;
-    let crs = match saved.get("pointsCrs").and_then(Value::as_str) {
-        Some(text) => Crs::parse_coded(text).ok()?,
-        None => Crs::LonLat,
+/// label: what Load Fit's Points puts back in the table (#5625). It reads the saved fit as the engine does and refuses
+/// what it wouldn't (a point that isn't four numbers and a switch, more than the limit), saying why: a table with fewer
+/// points than the fit would make another fit without a word.
+fn georef_saved_rows(app: &RustGisApp) -> Result<(GeorefRows, Crs, &'static str), String> {
+    let none = || tl!("This scan's fit holds no points to load").to_string();
+    let saved = georef_active_raster(app).and_then(|l| l.raster.as_ref()?.georef.as_ref()).ok_or_else(none)?;
+    let crs = match saved.get("pointsCrs") {
+        None | Some(Value::Null) => Crs::LonLat,
+        Some(Value::String(text)) => Crs::parse_coded(text)?,
+        Some(v) => {
+            let code = v
+                .as_u64()
+                .and_then(|c| u32::try_from(c).ok())
+                .ok_or_else(|| tl!("The fit's points system isn't an EPSG code").to_string())?;
+            Crs::from_epsg(code)
+                .ok_or_else(|| crate::i18n::fmt("The fit's points system EPSG:{code} isn't known", &[("code", &code.to_string())]))?
+        }
     };
-    let rows: GeorefRows = saved
-        .get("points")?
-        .as_array()?
+    let points = saved.get("points").and_then(Value::as_array).filter(|p| !p.is_empty()).ok_or_else(none)?;
+    let max = rustgis_engine::analysis::georef::MAX_POINTS;
+    if points.len() > max {
+        return Err(crate::i18n::fmt("The fit holds more than {max} points", &[("max", &max.to_string())]));
+    }
+    let bad = || tl!("The fit's saved points aren't readable: apply it again from points typed in").to_string();
+    let rows = points
         .iter()
-        .take(rustgis_engine::analysis::georef::MAX_POINTS)
-        .filter_map(|p| {
-            let p = p.as_array()?;
-            let cell = |i: usize| p.get(i)?.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string());
+        .map(|p| {
+            let p = p.as_array().filter(|p| p.len() == 4 || p.len() == 5).ok_or_else(bad)?;
+            let cell = |i: usize| p.get(i).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.to_string()).ok_or_else(bad);
             // The engine reads a switch as true/false or 1/0 (`gcps`): a point saved as 0 stays off.
             let on = match p.get(4) {
                 None => true,
                 Some(Value::Bool(b)) => *b,
-                Some(v) => v.as_f64() == Some(1.0),
+                Some(v) => match v.as_f64() {
+                    Some(x) if x == 0.0 || x == 1.0 => x == 1.0,
+                    _ => return Err(bad()),
+                },
             };
-            Some((on, [cell(0)?, cell(1)?, cell(2)?, cell(3)?]))
+            Ok((on, [cell(0)?, cell(1)?, cell(2)?, cell(3)?]))
         })
-        .collect();
-    let id = saved.get("transform").and_then(Value::as_str).unwrap_or("");
-    let label = GEOREF_CHOICES.iter().find(|(_, i)| *i == id).map(|(label, _)| *label)?;
-    (!rows.is_empty()).then_some((rows, crs, label))
+        .collect::<Result<GeorefRows, String>>()?;
+    // The engine also takes QGIS's and GDAL's names (helmert, polynomial1, tps): the id is the same transform.
+    let id = saved.get("transform").and_then(Value::as_str).and_then(rustgis_engine::analysis::georef::Kind::parse).map(|k| k.id());
+    let label = id
+        .and_then(|id| GEOREF_CHOICES.iter().find(|(_, i)| *i == id))
+        .map(|(label, _)| *label)
+        .ok_or_else(|| tl!("The fit's transformation isn't one the table offers").to_string())?;
+    Ok((rows, crs, label))
 }
 
 /// Whether the active fitted scan's saved fit holds points to load: a cheap look, for the frame that draws the button.
@@ -650,8 +673,15 @@ fn georef_load_saved(app: &mut RustGisApp) {
     if has_typed_points(&app.workflow) {
         return;
     }
-    let Some((rows, crs, label)) = georef_saved_rows(app) else { return };
+    let loaded = georef_saved_rows(app);
     forget_georef_answer(&mut app.workflow);
+    let (rows, crs, label) = match loaded {
+        Ok(found) => found,
+        Err(why) => {
+            app.workflow.error = Some(why);
+            return;
+        }
+    };
     let w = &mut app.workflow;
     w.georef = rows;
     w.georef_table_crs = Some(crs);
@@ -1219,6 +1249,15 @@ fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
 /// silently reassigned to another raster: the owner stays recorded as gone and `workflow.layer` is cleared until
 /// the user discards or clears them. No rows, no owner.
 fn georef_claim(app: &mut RustGisApp) {
+    // The points belong to the project they were typed in: a new or another project has none of its maps, and the points
+    // go with it. A map or layer removed inside the project keeps them, with the notice below (and Undo brings it back).
+    let opened = app.session.opened;
+    if app.workflow.georef_project.is_some_and(|p| p != opened) {
+        let w = &mut app.workflow;
+        forget_georef_answer(w);
+        (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
+    }
+    app.workflow.georef_project = Some(opened);
     let owner_in_project =
         app.workflow.georef_owner.is_some_and(|key| app.session.project.maps.iter().any(|map| raster_of(map, key).is_some()));
     let w = &mut app.workflow;
@@ -1235,12 +1274,6 @@ fn georef_claim(app: &mut RustGisApp) {
             Some(l) => {
                 w.georef_gone = None;
                 w.layer = l.name.clone();
-            }
-            // The map the points were typed for is gone (a new or another project): so are they. A layer removed from a map
-            // that stays keeps them, with the notice below.
-            None if !app.session.project.maps.iter().any(|m| m.instance_id() == key.0) => {
-                forget_georef_answer(w);
-                (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
             }
             None if has_typed_points(w) => {
                 if owner_in_project {
@@ -5418,6 +5451,23 @@ mod tests {
         assert!(app.workflow.georef_table_crs.is_none());
     }
 
+    /// #5625: deleting the map the points were typed for is not a new project: the points stay, with the notice that their
+    /// layer is gone, and Undo brings the map back with them.
+    #[test]
+    fn deleting_the_map_of_the_points_keeps_them() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        let home = app.session.map().name.clone();
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        georef_claim(&mut app);
+        app.run("map.remove", json!({"name": home})).unwrap();
+        georef_claim(&mut app);
+        assert!(has_typed_points(&app.workflow), "{:?}", app.workflow.georef);
+        assert!(georef_target(&app).is_err(), "their layer is gone");
+    }
+
     /// #5625: a fitted scan's own points come back into an empty table, in their system and with their transformation, and
     /// not over points already typed.
     #[test]
@@ -5438,6 +5488,27 @@ mod tests {
         assert_eq!(app.workflow.georef_table_crs, Some(Crs::LonLat));
         refresh_kept_fit(&mut app);
         assert!(georef_marks(&app).iter().all(|m| m.image.is_some() && m.map.is_some()), "every loaded point is drawn on both");
+        // The engine's own names for a transformation and a number for the system are read as it reads them.
+        {
+            let layer = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+            let saved = layer.georef.as_mut().unwrap();
+            saved["transform"] = json!("Helmert");
+            saved["pointsCrs"] = json!(4326);
+        }
+        assert_eq!(georef_saved_rows(&app).map(|(_, crs, label)| (crs, label)), Ok((Crs::LonLat, "Similarity")));
+        // A saved fit the table can't hold says why, and loads nothing (not a table with fewer points than the fit).
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["points"][2] = json!(["x", 1, 2, 3]);
+        assert!(georef_saved_rows(&app).is_err());
+        let (kept, rows_before) = (app.workflow.georef.clone(), app.workflow.georef.len());
+        app.workflow.georef.clear();
+        georef_load_saved(&mut app);
+        assert!(
+            app.workflow.georef.is_empty() && app.workflow.error.as_deref().is_some_and(|e| e.contains("aren't readable")),
+            "{:?}",
+            app.workflow.error
+        );
+        app.workflow.georef = kept;
+        assert_eq!(rows_before, 4);
         // Typed points are not replaced.
         app.workflow.georef[0].1[2] = "11".into();
         let typed = app.workflow.georef.clone();
