@@ -17,9 +17,14 @@ fn jpeg(tag: u8) -> Vec<u8> {
 /// A session with one scan, "portrait", of the JPEG orientation `tag` (1 is none).
 fn scan(tag: u8) -> Session {
     let mut s = Session::new(Project::default());
+    add_scan(&mut s, tag);
+    s
+}
+
+/// Adds the scan "portrait" to `s`.
+pub(super) fn add_scan(s: &mut Session, tag: u8) {
     let data = base64::engine::general_purpose::STANDARD.encode(jpeg(tag));
     s.run("layer.addDataBytes", &json!({"fileName": "portrait.jpg", "data": data, "as": "scan"})).unwrap();
-    s
 }
 
 fn layer(s: &Session) -> &rustgis_map::RasterLayer {
@@ -126,4 +131,116 @@ fn a_moved_scan_reopens_in_its_new_box() {
     let e = extent_of(&again);
     assert!(e.iter().zip([10.0, 20.0, 14.0, 22.0]).all(|(a, b)| (a - b).abs() < 1e-9), "laid there again: {e:?}");
     assert!(!layer(&again).preview_ok("test fixture").unwrap().georeferenced);
+}
+
+// ---- Turn (#5932): the scan turned about the centre of its box, from the file's pixels ----
+
+fn merc_size(e: [f64; 4]) -> (f64, f64) {
+    let (a, b) = (
+        rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(e[0], e[1])),
+        rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(e[2], e[3])),
+    );
+    ((b.x - a.x).abs(), (b.y - a.y).abs())
+}
+
+fn cells(s: &Session) -> Vec<Vec<u32>> {
+    layer(s).preview_ok("test fixture").unwrap().bands.iter().map(|b| b.data.iter().map(|v| v.to_bits()).collect()).collect()
+}
+
+const BOX: [f64; 4] = [10.0, 20.0, 14.0, 22.0];
+
+#[test]
+fn a_turned_scan_is_drawn_turned_and_keeps_its_box_and_angle() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 90})).unwrap();
+    assert_eq!(layer(&s).placement, Some(BOX), "the box it was laid over, unturned");
+    assert_eq!(layer(&s).turn, Some(90.0));
+    let (bw, bh) = merc_size(BOX);
+    let (w, h) = merc_size(extent_of(&s));
+    assert!((w - bh).abs() < 1e-6 * bh && (h - bw).abs() < 1e-6 * bw, "a quarter turn swaps the sides: {w} x {h} from {bw} x {bh}");
+    assert!(!layer(&s).preview_ok("test fixture").unwrap().georeferenced, "still a scan");
+    assert!(layer(&s).is_keepable_scan());
+}
+
+#[test]
+fn no_turn_is_the_cheap_move_and_shares_its_cells() {
+    for turn in [json!(null), json!(0), json!(360), json!(-720.0)] {
+        let mut s = scan(1);
+        let before = layer(&s).preview_ok("test fixture").unwrap().bands[0].data.as_ptr();
+        s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": turn})).unwrap();
+        assert_eq!(layer(&s).turn, None, "{turn}");
+        assert_eq!(layer(&s).preview_ok("test fixture").unwrap().bands[0].data.as_ptr(), before, "{turn}: no pixel copied");
+    }
+}
+
+#[test]
+fn turning_again_starts_from_the_file_and_never_compounds() {
+    let mut plain = scan(1);
+    plain.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX})).unwrap();
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    let turned = cells(&s);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    assert_eq!(cells(&s), turned, "30 again is 30, not 60");
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 390})).unwrap();
+    assert_eq!(layer(&s).turn, Some(30.0), "390 is 30");
+    assert_eq!(cells(&s), turned);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 0})).unwrap();
+    assert_eq!(layer(&s).turn, None);
+    assert_eq!(cells(&s), cells(&plain), "turned and turned back is never turned");
+    assert_eq!(extent_of(&s), extent_of(&plain));
+}
+
+#[test]
+fn a_turn_is_one_undo_step_that_brings_back_box_angle_and_pixels() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX})).unwrap();
+    let (before, e0) = (cells(&s), extent_of(&s));
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [11.0, 20.0, 15.0, 22.0], "turn": 45})).unwrap();
+    let (turned, e1) = (cells(&s), extent_of(&s));
+    assert_ne!(turned, before);
+    assert!(s.undo());
+    assert_eq!((layer(&s).placement, layer(&s).turn, cells(&s), extent_of(&s)), (Some(BOX), None, before, e0));
+    assert!(s.redo());
+    assert_eq!((layer(&s).placement, layer(&s).turn, cells(&s), extent_of(&s)), (Some([11.0, 20.0, 15.0, 22.0]), Some(45.0), turned, e1));
+}
+
+#[test]
+fn a_turned_scan_reopens_turned_in_its_box() {
+    let dir = super::layout_credits::Dir::new("move-scan-turn-reopen");
+    let project = dir.0.join("turned.rgis").display().to_string();
+    let mut s = scan(6);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    s.run("project.save", &json!({"path": project})).unwrap();
+    let mut again = Session::new(Project::default());
+    again.run("project.open", &json!({"path": project})).unwrap();
+    assert_eq!((layer(&again).placement, layer(&again).turn), (Some(BOX), Some(30.0)));
+    assert_eq!(extent_of(&again), extent_of(&s));
+    assert_eq!(cells(&again), cells(&s));
+}
+
+#[test]
+fn a_turned_scan_is_fitted_from_its_file_and_is_no_longer_turned() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+    s.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true})).unwrap();
+    assert!(layer(&s).georef.is_some());
+    assert_eq!(layer(&s).turn, None, "a fitted scan is not turned");
+    let err = s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 10})).unwrap_err();
+    assert!(err.contains("fitted"), "{err}");
+}
+
+#[test]
+fn a_turn_that_is_not_one_is_refused_and_the_scan_stays() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 20})).unwrap();
+    let (cells0, e0) = (cells(&s), extent_of(&s));
+    for bad in [json!("x"), json!("30"), json!([30]), json!({"a": 1}), json!(true)] {
+        assert!(s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": bad})).is_err(), "{bad}");
+    }
+    assert_eq!((layer(&s).turn, cells(&s), extent_of(&s)), (Some(20.0), cells0, e0));
+    // Huge angles are taken mod 360, not refused.
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 1e300})).unwrap();
+    assert!(layer(&s).turn.is_none_or(|t| (0.0..360.0).contains(&t)));
 }

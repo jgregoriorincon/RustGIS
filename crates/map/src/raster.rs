@@ -86,6 +86,10 @@ pub struct RasterLayer {
     /// was laid over when added, so it is laid there again when the project opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<[f64; 4]>,
+    /// For a scan with a `placement`: the degrees clockwise, as seen on the map, it is turned about the centre of that box
+    /// (#5932). The box stays the unturned one; the pixels are the file's, turned and laid over it again as the project opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<f64>,
     /// The scan was laid out with its JPEG orientation applied. Older projects placed
     /// the stored pixels, even when a mirror or square turn left the size unchanged.
     /// An extent placement embeds the turned pixels and keeps their file grid here.
@@ -764,6 +768,7 @@ impl RasterLayer {
             crs: self.crs.clone().filter(|_| !elevation && !set_aside),
             time_zarr: None,
             placement: self.placement,
+            turn: self.placement.and(self.turn),
             scan_exif: self.placement.and(self.scan_exif),
             // Its read applied the fit, so the layer keeps it.
             georef: self.georef.clone(),
@@ -847,6 +852,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -928,6 +934,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -1013,6 +1020,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -1888,6 +1896,8 @@ impl RasterLayer {
             crs,
             time_zarr,
             placement,
+            // Applied to the pixels in data.
+            turn: _,
             scan_exif: _, // Applied to the pixels in data.
             // Made again from the file as the layer is read, not what draws.
             georef: _,
@@ -1967,6 +1977,8 @@ impl RasterLayer {
     fn read_source_here(&self) -> Result<Raster, String> {
         let mut source = self.clone();
         source.georef = None;
+        // The pixels the control points (and a turn) start from are the file's, not turned.
+        source.turn = None;
         let read = if let Some(bytes) = &source.embedded {
             read_held(
                 source.file_name.as_deref().unwrap_or("raster.tif"),
@@ -2708,6 +2720,8 @@ fn read_error(e: &rustgis_data::DataError, file: Option<&str>) -> String {
 #[derive(Clone)]
 struct ScanPlacement {
     bbox: [f64; 4],
+    /// Degrees clockwise it is turned about the centre of `bbox` ([`RasterLayer::turn`]).
+    turn: Option<f64>,
     exif: Option<rustgis_data::raster::ScanExif>,
     /// The fit the scan is warped by once placed ([`RasterLayer::georef`]).
     georef: Option<Arc<serde_json::Value>>,
@@ -2719,6 +2733,7 @@ impl RasterLayer {
     fn scan_placement(&self) -> Option<ScanPlacement> {
         self.placement.map(|bbox| ScanPlacement {
             bbox,
+            turn: self.turn,
             exif: self.scan_exif,
             georef: self.georef.clone().map(Arc::new),
             scaled: self.scaled,
@@ -3281,8 +3296,12 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
 /// Reapplies a scan's placement to pixels read again, without copying their bands.
 fn placed(raster: Raster, placement: Option<ScanPlacement>) -> rustgis_data::Result<Raster> {
     match placement {
-        Some(ScanPlacement { bbox, exif, georef, scaled }) => {
+        Some(ScanPlacement { bbox, turn, exif, georef, scaled }) => {
             let laid = raster.into_saved_scan(bbox, exif)?;
+            let laid = match turn {
+                Some(turn) => laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?,
+                None => laid,
+            };
             match georef {
                 // Its file's scale and offset come after the read, so the fit would be made on stored values: not
                 // what the Apply (which refuses such a file) warped.
@@ -5820,6 +5839,7 @@ impl RasterLayer {
             crs: _,
             time_zarr,
             placement: _,
+            turn: _,
             scan_exif: _,
             georef: _,
             rows,

@@ -254,6 +254,7 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-scaled",
     "scan-exif",
     "scan-fit",
+    "scan-turn",
     POINT_CLUSTERS,
     FEATURES_MERGED,
     POLYGONS_INVERTED,
