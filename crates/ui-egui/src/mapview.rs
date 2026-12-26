@@ -99,6 +99,8 @@ enum DragKind {
         /// The box it lay over, and where its corners were on the screen, when the press landed at `from`.
         start: [f64; 4],
         quad: [Pos2; 4],
+        /// The turn it had (degrees clockwise, 0 for none): `quad` is the box as drawn, turned by it (#5932).
+        turn: f64,
         from: Pos2,
         /// The view it was grabbed in: the corners are on its screen, so another view (a wheel zoom, the arrow keys) drops the drag.
         view: (rustgis_engine::map::Camera, Rect),
@@ -118,12 +120,13 @@ fn scan_quad(app: &RustGisApp, rect: Rect, bbox: [f64; 4]) -> Option<[Pos2; 4]> 
     ])
 }
 
-/// What a press at `at` grabs of the scan Move Scan is on for (#5876): the scan, what of it, the box it lies over and where
-/// its corners are on the screen.
-fn scan_grab(app: &RustGisApp, rect: Rect, at: Pos2) -> Option<(u32, crate::georefscan::Grab, [f64; 4], [Pos2; 4])> {
+/// What a press at `at` grabs of the scan Move Scan is on for (#5876): the scan, what of it, the box it lies over, its turn and
+/// where its corners are on the screen, turned as it is drawn.
+fn scan_grab(app: &RustGisApp, rect: Rect, at: Pos2) -> Option<(u32, crate::georefscan::Grab, [f64; 4], f64, [Pos2; 4])> {
     let (layer, bbox) = crate::analysispane::georef_move_active(app)?;
-    let quad = scan_quad(app, rect, bbox)?;
-    Some((layer, crate::georefscan::grab_at(quad, at)?, bbox, quad))
+    let turn = crate::analysispane::georef_scan_turn(app);
+    let quad = crate::georefscan::turned(scan_quad(app, rect, bbox)?, turn);
+    Some((layer, crate::georefscan::grab_at(quad, at)?, bbox, turn, quad))
 }
 
 /// Graphic shapes drawn by dragging rather than clicking.
@@ -4234,10 +4237,11 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     // The pointer over the scan Move Scan is on for shows what a press would grab (#5876).
     if app.map.drag.is_none()
         && let Some(at) = resp.hover_pos()
-        && let Some((_, grab, _, _)) = scan_grab(app, rect, at)
+        && let Some((_, grab, ..)) = scan_grab(app, rect, at)
     {
         ui.ctx().set_cursor_icon(match grab {
             crate::georefscan::Grab::Body => egui::CursorIcon::Grab,
+            crate::georefscan::Grab::Turn => egui::CursorIcon::Crosshair,
             crate::georefscan::Grab::Corner(0 | 2) => egui::CursorIcon::ResizeNeSw,
             crate::georefscan::Grab::Corner(_) => egui::CursorIcon::ResizeNwSe,
         });
@@ -4300,7 +4304,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             DragKind::GeorefMark { row, map, target: crate::analysispane::georef_drag_target(app) }
         // The scan Move Scan is on for, pressed on (a mark above is grabbed first), is moved or scaled: with the primary button
         // only, as another button's drag (Back, Forward) lays nothing.
-        } else if let Some((layer, grab, start, quad)) =
+        } else if let Some((layer, grab, start, turn, quad)) =
             (plain_grab && resp.drag_started_by(egui::PointerButton::Primary) && !touch && !crate::pluginpanel::picks_box(app))
                 .then(|| scan_grab(app, rect, origin))
                 .flatten()
@@ -4309,6 +4313,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 grab,
                 start,
                 quad,
+                turn,
                 from: origin,
                 view: (app.session.map().camera, rect),
                 layer,
@@ -4558,17 +4563,27 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         return;
     }
     if resp.drag_stopped()
-        && let Some((_, DragKind::MoveScan { grab, start, quad, from, layer, .. })) = app.map.drag
+        && let Some((_, DragKind::MoveScan { grab, start, quad, turn, from, layer, .. })) = app.map.drag
     {
         app.map.drag = None;
         let at = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
         // egui ends a drag on Esc with the button still down: that is a cancel, not a drop.
         let released = resp.drag_stopped_by(egui::PointerButton::Primary) && !ui.input(|i| i.pointer.primary_down());
+        let snap = ui.input(|i| i.modifiers.shift);
         if let Some(now) = at.filter(|_| released)
-            && let Some(made) = crate::georefscan::dragged_quad(grab, quad, from, now)
+            && let Some((made, turn_now)) = crate::georefscan::dragged(grab, quad, turn, from, now, snap)
         {
-            match crate::georefscan::box_of(made, |p| screen_to_lonlat(app, rect, p)) {
-                Some(bbox) if bbox != start => crate::analysispane::georef_move_scan_to(app, layer, bbox),
+            // The box is the one the corners make with the turn taken off.
+            // A turn leaves the box where it is: it is not made again from the screen, which would shift it by rounding.
+            let bbox = if grab == crate::georefscan::Grab::Turn {
+                Some(start)
+            } else {
+                crate::georefscan::box_of(crate::georefscan::unturned(made, turn_now), |p| screen_to_lonlat(app, rect, p))
+            };
+            match bbox {
+                Some(bbox) if !crate::georefscan::same_box(bbox, start) || turn_now != turn => {
+                    crate::analysispane::georef_move_scan_to(app, layer, bbox, turn_now)
+                }
                 Some(_) => {}
                 None => {
                     app.workflow.error =
@@ -5213,10 +5228,14 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
     // The scan Move Scan is on for: the box it lies over, and the one a drag of it makes while the button is down (#5876).
     if let Some((_, bbox)) = crate::analysispane::georef_move_active(app) {
         let made = match (app.map.drag, p.ctx().input(|i| i.pointer.latest_pos())) {
-            (Some((_, DragKind::MoveScan { grab, quad, from, .. })), Some(at)) => crate::georefscan::dragged_quad(grab, quad, from, at),
+            (Some((_, DragKind::MoveScan { grab, quad, turn, from, .. })), Some(at)) => {
+                let snap = p.ctx().input(|i| i.modifiers.shift);
+                crate::georefscan::dragged(grab, quad, turn, from, at, snap).map(|(quad, _)| quad)
+            }
             _ => None,
         };
-        if let Some(quad) = made.or_else(|| scan_quad(app, rect, bbox)) {
+        let turn = crate::analysispane::georef_scan_turn(app);
+        if let Some(quad) = made.or_else(|| scan_quad(app, rect, bbox).map(|q| crate::georefscan::turned(q, turn))) {
             crate::georefscan::paint(p, quad, made.is_some());
         }
     }
@@ -9596,6 +9615,105 @@ mod tests {
         drag(&mut h, on, on + vec2(40.0, 0.0));
         assert_ne!(h.state().session.map().camera.center, center);
         assert_eq!(placement(&h), start);
+    }
+
+    /// #5932: with Move Scan on, the handle above the scan turns it about its centre (Shift to a multiple of 15°), the turn is made
+    /// from the file on a thread of its own and lands as one Undo step, Esc drops a turn under way, and a drag of the turned scan
+    /// keeps its turn.
+    #[test]
+    fn move_scan_turns_the_scan_by_its_handle() {
+        let mut h = selection_harness();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        h.state_mut().run("layer.addDataBytes", json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = h.state().session.map().layer_by_name("plate").unwrap().id;
+        h.state_mut().run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        h.state_mut().run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(h.state_mut());
+        for _ in 0..6 {
+            h.step();
+        }
+        let rect = h.state().map.view_rect.unwrap().0;
+        let raster = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer(id).unwrap().raster.clone().unwrap();
+        let drawn = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let r = raster(h);
+            let quad = crate::georefscan::corners(r.placement.unwrap()).map(|c| lonlat_to_screen(h.state(), rect, c).unwrap());
+            crate::georefscan::turned(quad, r.turn.unwrap_or(0.0))
+        };
+        let primary = egui::PointerButton::Primary;
+        let drag = |h: &mut egui_kittest::Harness<'_, RustGisApp>, from: egui::Pos2, to: egui::Pos2, mods: egui::Modifiers| {
+            h.event(egui::Event::PointerMoved(from));
+            h.event(egui::Event::PointerButton { pos: from, button: primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.step();
+            h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
+            h.step();
+            h.event_modifiers(egui::Event::PointerMoved(to), mods);
+            h.step();
+            h.event_modifiers(egui::Event::PointerButton { pos: to, button: primary, pressed: false, modifiers: mods }, mods);
+            h.step();
+        };
+        let land = |h: &mut egui_kittest::Harness<'_, RustGisApp>, turn: Option<f64>| {
+            for _ in 0..600 {
+                h.step();
+                if raster(h).turn == turn {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the turn never landed: {:?} not {turn:?}", raster(h).turn);
+        };
+        let around = |c: egui::Pos2, degrees: f32| {
+            let a = (degrees - 90.0).to_radians();
+            c + vec2(a.cos(), a.sin()) * 120.0
+        };
+        let quad = drawn(&h);
+        let centre = quad[0].lerp(quad[2], 0.5);
+        let handle = crate::georefscan::turn_handle(quad).unwrap();
+        // The handle taken to the right of the centre turns the scan a quarter turn clockwise, in its box.
+        drag(&mut h, handle, around(centre, 90.0), egui::Modifiers::NONE);
+        land(&mut h, Some(90.0));
+        assert_eq!(h.state().workflow.error, None);
+        assert_eq!(raster(&h).placement, Some([0.0, 0.0, 4.0, 4.0]), "the box it lies over is the same");
+        // Turned again by the handle, now on its right: the angle goes on from there; Shift takes it to a multiple of 15°.
+        let quad = drawn(&h);
+        let handle = crate::georefscan::turn_handle(quad).unwrap();
+        let centre = quad[0].lerp(quad[2], 0.5);
+        let way = |at: egui::Pos2| (at - centre).angle().to_degrees();
+        let target = around(centre, 90.0 + 40.0);
+        drag(&mut h, handle, target, egui::Modifiers::SHIFT);
+        land(&mut h, Some(135.0));
+        assert_eq!(way(handle).round(), 0.0, "the handle was to the right of the centre");
+
+        // Undo takes the second turn back, then the first.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(raster(&h).turn, Some(90.0));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(raster(&h).turn, None);
+
+        // Esc drops a turn under way: nothing is written when the button comes up.
+        let quad = drawn(&h);
+        let (centre, handle) = (quad[0].lerp(quad[2], 0.5), crate::georefscan::turn_handle(quad).unwrap());
+        h.event(egui::Event::PointerMoved(handle));
+        h.event(egui::Event::PointerButton { pos: handle, button: primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        h.event(egui::Event::PointerMoved(around(centre, 60.0)));
+        h.step();
+        assert!(matches!(h.state().map.drag, Some((_, DragKind::MoveScan { grab: crate::georefscan::Grab::Turn, .. }))));
+        h.event(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert!(h.state().map.drag.is_none(), "Esc drops the drag");
+        h.event(egui::Event::PointerButton { pos: handle, button: primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.step();
+        for _ in 0..30 {
+            h.step();
+        }
+        assert_eq!(raster(&h).turn, None, "nothing was turned");
     }
 
     /// #5876: only the primary button moves the scan: a drag with another button (Back, Forward) pans as before and never

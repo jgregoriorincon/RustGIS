@@ -422,6 +422,7 @@ fn run_presented(
                 | "style.apply"
                 | "style.importQgis"
                 | "raster.georeference"
+                | "raster.moveScan"
                 | "edit.calculateGeometry"
         )
         || (matches!(command, "edit.convertField" | "edit.addField") && p.get("table").is_none_or(Value::is_null)))

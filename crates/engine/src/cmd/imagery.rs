@@ -340,6 +340,14 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
     let layer = raster_name(s.map(), p)?.to_string();
     refuse_fitted(s, p, &layer)?;
     let r = raster(s, p, "mapping an image point to the original grid")?;
+    // Its points are in the file's pixels and its own are the turned picture's: a fit starts again from the file, a shift and
+    // scale by points would not (#5932).
+    let turned = s.map().layer_by_name(&layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
+    if turned && p.get("transform").is_none_or(Value::is_null) && p.get("points").is_some_and(|v| !v.is_null()) {
+        return Err(format!(
+            "{layer} is turned: its points are in the file's pixels, so give a transform (the fit starts again from the file), or turn it back to 0 with raster.moveScan"
+        ));
+    }
     if p.get("transform").is_some_and(|v| !v.is_null()) {
         // A transform fits control points: an extent given beside it would be passed over.
         if p.get("extent").is_some_and(|e| !e.is_null()) {
@@ -789,7 +797,11 @@ impl WarpPlan {
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 // The layer holds an earlier fit's pixels, and the file's are read beside them and the output:
                 // refused, with a way out, where the memory planned for a job can't hold them.
-                let made_on = layer.georef.as_ref().and_then(fit_source_size);
+                let made_on = layer.georef.as_ref().and_then(fit_source_size).or_else(|| {
+                    // A turned scan (#5932) holds the turned picture of the file's pixels, of the size it was turned from.
+                    let (w, h) = layer.turn.and(layer.data.as_ref()?.preview_ok("sizing a turned scan").turned_from())?;
+                    Some((u64::from(w), u64::from(h)))
+                });
                 // A fit without its size (a hand-edited project) is refused before the file is read, not after.
                 let Some((w, h)) = made_on else {
                     return Err("the fit has no valid picture size: Repair Data Source to the picture its fit was made on".into());
@@ -1066,13 +1078,14 @@ fn warp_plan(
         let layer = raster_name(s.map(), p)?;
         let raster = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or("keepSource: no such raster layer")?;
         plan.keep = true;
-        // A first fit warps the layer's own pixels (the file's, as it was read); a later one reads the file again.
-        if raster.georef.is_some() {
+        // A first fit warps the layer's own pixels (the file's, as it was read); a later one, or one of a turned scan (#5932),
+        // reads the file again.
+        if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
     } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
-        // A new layer from a fitted scan is made from its file, not from the pixels of its fit.
-        if raster.georef.is_some() {
+        // A new layer from a fitted or turned scan is made from its file, not from the pixels of its fit or turn.
+        if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
     }

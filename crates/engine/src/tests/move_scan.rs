@@ -227,6 +227,10 @@ fn a_turned_scan_is_fitted_from_its_file_and_is_no_longer_turned() {
     s.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true})).unwrap();
     assert!(layer(&s).georef.is_some());
     assert_eq!(layer(&s).turn, None, "a fitted scan is not turned");
+    // The fit is made from the file's pixels, not the turned ones: the same as the fit of a scan never turned.
+    let mut plain = scan(1);
+    plain.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true})).unwrap();
+    assert_eq!((cells(&s), extent_of(&s)), (cells(&plain), extent_of(&plain)));
     let err = s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 10})).unwrap_err();
     assert!(err.contains("fitted"), "{err}");
 }
@@ -243,4 +247,24 @@ fn a_turn_that_is_not_one_is_refused_and_the_scan_stays() {
     // Huge angles are taken mod 360, not refused.
     s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 1e300})).unwrap();
     assert!(layer(&s).turn.is_none_or(|t| (0.0..360.0).contains(&t)));
+}
+
+#[test]
+fn a_turned_scan_is_fitted_into_a_new_layer_from_its_file_and_not_shifted_by_points() {
+    let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+    let copy = |s: &mut Session| {
+        s.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "name": "fitted"})).unwrap();
+        let r = s.map().layer_by_name("fitted").and_then(|l| l.raster.as_ref()).unwrap().preview_ok("test fixture").unwrap().clone();
+        (r.bands.iter().map(|b| b.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).collect::<Vec<_>>(), r.extent())
+    };
+    let mut plain = scan(1);
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    let (turned_cells, turned_extent) = copy(&mut s);
+    let (plain_cells, plain_extent) = copy(&mut plain);
+    assert!(turned_cells == plain_cells && turned_extent == plain_extent, "made from the file, not from the turned pixels");
+    assert_eq!(layer(&s).turn, Some(30.0), "the scan stays as it is");
+    // Points with no transform would shift and scale the turned picture by points in the file's pixels.
+    let err = s.run("raster.georeference", &json!({"layer": "portrait", "points": points})).unwrap_err();
+    assert!(err.contains("turned"), "{err}");
 }

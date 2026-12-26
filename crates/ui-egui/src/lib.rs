@@ -5503,9 +5503,12 @@ impl RustGisApp {
             }
             // Add and reload use the same queue as their pickers. Georeferencing to a file
             // still writes here because its read-ahead only prepares in-memory placement (#4735).
-            if let Some(command) =
-                ["layer.addData", "layer.reloadData", "raster.gcpFit", "raster.georeference"].into_iter().find(|command| *command == id)
+            // A scan turned by Move Scan makes new pixels from its file (#5932); a move with no turn copies none.
+            if let Some(command) = ["layer.addData", "layer.reloadData", "raster.gcpFit", "raster.georeference", "raster.moveScan"]
+                .into_iter()
+                .find(|command| *command == id)
                 && (command != "raster.georeference" || params.get("path").is_none_or(Value::is_null))
+                && (command != "raster.moveScan" || params.get("turn").is_some_and(|t| !t.is_null()))
             {
                 return readjob::run(self, command, params);
             }

@@ -2984,6 +2984,17 @@ commands described here aren't on the tab or part of the extension, and run whet
   ±720, and a layer that is fitted or has coordinates of its own). Esc drops a drag under way; it is also the Explore
   tool's key, so it ends the mode. The scan stays a scan: it reopens where it was left and Apply still fits it from its
   file (`raster.georeference` with an `extent` makes a raster with coordinates of its own instead).
+  The same mode turns the scan: a round handle on a stem stands above the outline's top edge, and dragging it turns the
+  scan about the centre of its box, clockwise as seen on the map (Shift takes the angle to a multiple of 15°); the **Turn
+  (°)** field beside the button shows the angle and takes another, applied with Enter (a comma is a decimal point). A
+  turned scan is made again from its file each time, never from an earlier turn, so turning it by 30° and then by 0° leaves
+  it as it was; the corners that the turn leaves empty are transparent, and a large scan is made at a coarser cell, not
+  refused, when its turned picture would pass the size limit. It is made on a thread of its own and Cancel stops it. The
+  command is `raster.moveScan` with `"turn"`: degrees clockwise about the centre of the box, any number, kept from 0 up to
+  360 (a missing `turn`, or a whole number of turns, is no turn); the box in the project stays the unturned one, and the
+  project saves the angle and makes the pixels again as it opens. It needs the scan's file, on this computer or held in
+  the project, and refuses a scan read reduced in size, with a way out (crop the file first). Apply still fits the scan
+  from its file, which ends its turn.
   Move Scan needs the Web Mercator map facing north and looking straight down (it is off on the globe, in another
   projection, on a turned map and on a tilted one, where a box on the screen is not a box in degrees) and chooses the
   Explore tool: a drag off the scan is a box with Select, and with Measure or another tool it is that tool's own.

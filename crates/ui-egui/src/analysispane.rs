@@ -129,6 +129,8 @@ pub struct Workflow {
     /// The scan the Move Scan toggle is on for (#5876): its map's and its layer's instance. Only while the section shows that
     /// scan and nothing waits for a click; see [`georef_move_active`].
     georef_move: Option<(u64, u64)>,
+    /// What is typed in the Turn field of Move Scan and not yet applied (#5932); `None` shows the scan's own turn.
+    georef_turn: Option<String>,
     /// The row the pointer is over in the table, and the row of the mark it is over on the map, as of the last frame (#5794).
     georef_hover_row: Option<usize>,
     georef_hover_mark: Option<usize>,
@@ -653,6 +655,9 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
             return fit.lonlat_of(col, row);
         }
         let r = raster?;
+        if let Some((turn, bbox)) = layer.and_then(|l| Some((l.turn?, l.placement?))) {
+            return r.turned_place_of(bbox, turn, layer?.scan_exif, col, row);
+        }
         let (c, rw) = r.display_position(col, row);
         // Not noted: drawing places no data.
         let at = r.transformer().to_lonlat_unnoted(r.transform.to_world(c, rw))?;
@@ -796,6 +801,12 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
     let r = raster
         .preview_ok("mapping a screen click to the scan's original grid")
         .ok_or_else(|| raster.error.clone().unwrap_or_else(|| tl!("The layer's pixels aren't read yet").to_string()))?;
+    // A turned scan (#5932) holds the pixels made from its file on the turned box: the click is taken back through the turn.
+    if let (Some(turn), Some(bbox)) = (raster.turn, raster.placement) {
+        return r
+            .turned_file_position(bbox, turn, raster.scan_exif, c)
+            .ok_or_else(|| tl!("Click inside the image of the layer").to_string());
+    }
     r.pixel_position(c)
         .filter(|(col, row)| (0.0..f64::from(r.width)).contains(col) && (0.0..f64::from(r.height)).contains(row))
         .map(|(col, row)| r.file_position(col, row))
@@ -1336,6 +1347,11 @@ pub(crate) fn georef_scan_movable(app: &RustGisApp) -> Option<(u32, (u64, u64), 
     Some((layer.id, (app.session.map().instance_id(), layer.instance_id()), raster.placement?))
 }
 
+/// The degrees clockwise the section's scan is turned about the centre of its box (#5932), 0 for none.
+pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
+    georef_active_raster(app).and_then(|l| l.raster.as_ref()).and_then(|r| r.turn).unwrap_or(0.0)
+}
+
 /// Whether the view lets a scan be moved by hand: the Web Mercator map, facing north and looking straight down, with the Explore tool
 /// (a drag off the scan pans with it; Select draws a box and the other tools have their own). On a globe, a turned or a tilted
 /// map the box on the screen is not the box in degrees.
@@ -1386,9 +1402,32 @@ pub(crate) fn georef_toggle_move(app: &mut RustGisApp) {
     app.workflow.georef_move = Some(key);
 }
 
-/// Lays the scan `layer` over `bbox` (a drag let go): one command, so one Undo step. Why it can't says so.
-pub(crate) fn georef_move_scan_to(app: &mut RustGisApp, layer: u32, bbox: [f64; 4]) {
-    app.workflow.error = app.run("raster.moveScan", json!({"layer": layer, "extent": bbox})).err();
+/// Lays the scan `layer` over `bbox`, turned `turn` degrees clockwise about its centre (a drag let go, or a turn typed): one
+/// command, so one Undo step. A turn, or a scan turned going back to none, is made from the scan's file on a thread of its own
+/// (#5932). Why it can't says so.
+pub(crate) fn georef_move_scan_to(app: &mut RustGisApp, layer: u32, bbox: [f64; 4], turn: f64) {
+    let turned = app.session.map().layer(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
+    let mut p = json!({"layer": layer, "extent": bbox});
+    if turn != 0.0 || turned {
+        p["turn"] = json!(turn);
+    }
+    app.workflow.error = app.run("raster.moveScan", p).err();
+}
+
+/// The scan Move Scan is on for turned by what was typed, in degrees clockwise (#5932): the box stays. A comma is a decimal point.
+/// What isn't a number says so and turns nothing.
+pub(crate) fn georef_turn_typed(app: &mut RustGisApp, text: &str) {
+    let Some((layer, bbox)) = georef_move_active(app) else { return };
+    match text.trim().replace(',', ".").parse::<f64>() {
+        Ok(turn) if turn.is_finite() => {
+            // Kept from 0 up to 360, as the scan keeps it: 370 is 10 and -90 is 270.
+            let turn = turn.rem_euclid(360.0);
+            if turn != georef_scan_turn(app) {
+                georef_move_scan_to(app, layer, bbox, turn);
+            }
+        }
+        _ => app.workflow.error = Some(tl!("Turn is a number of degrees, clockwise").to_string()),
+    }
 }
 
 /// Starts (or, on the row being edited, ends) the edit of row `row`: the next two map clicks, the image point and then the
@@ -3304,6 +3343,24 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         ));
                     if button.clicked() {
                         georef_toggle_move(app);
+                    }
+                    // While Move Scan is on, the angle can be typed as well as dragged (#5932): Enter applies it.
+                    if georef_move_active(app).is_some() {
+                        ui.label(tl!("Turn (°)"));
+                        let shown = app.workflow.georef_turn.clone().unwrap_or_else(|| format!("{}", georef_scan_turn(app)));
+                        let mut text = shown;
+                        let field = ui
+                            .add(egui::TextEdit::singleline(&mut text).desired_width(52.0))
+                            .on_hover_text(tl!("Degrees clockwise about the centre of the scan, or drag the round handle above it. Enter applies it"));
+                        if field.changed() {
+                            app.workflow.georef_turn = Some(text.clone());
+                        }
+                        if field.lost_focus() {
+                            let typed = app.workflow.georef_turn.take();
+                            if let Some(typed) = typed.filter(|_| ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                georef_turn_typed(app, &typed);
+                            }
+                        }
                     }
                 }
                 if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {
@@ -5996,6 +6053,59 @@ mod tests {
         let mut layer = rustgis_engine::map::RasterLayer::from_path(r, "page.tif");
         layer.placement = Some([10.0, 20.0, 14.0, 22.0]);
         app.session.map_mut().add_raster("page", layer)
+    }
+
+    /// #5932: on a turned scan a click is taken back through the turn to the file's pixel drawn there, and a table row's image
+    /// point is drawn where that pixel is on the turned picture: marks and picks agree with what the map shows.
+    #[test]
+    fn a_turned_scan_is_picked_and_marked_through_its_turn() {
+        let mut app = RustGisApp::with_sample();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = app.session.map().layer_by_name("plate").unwrap().id;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 90})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // A quarter turn clockwise takes the file's top left corner to the top right: a click there is near pixel (0, 0).
+        let (col, row) = image_position(&mut app, rustgis_engine::geom::Coord::new(3.7, 3.7)).unwrap();
+        assert!(col < 1.0 && row < 1.0, "({col}, {row})");
+        let (col, row) = image_position(&mut app, rustgis_engine::geom::Coord::new(3.7, 0.3)).unwrap();
+        assert!(col > 3.0 && row < 1.0, "the bottom right is the file's top right: ({col}, {row})");
+        assert!(image_position(&mut app, rustgis_engine::geom::Coord::new(9.0, 9.0)).is_err(), "off the picture");
+        // The row's image point is drawn where that click was.
+        app.workflow.georef = vec![(true, ["0.5".to_string(), "0.5".to_string(), "3.7".to_string(), "3.7".to_string()])];
+        georef_claim(&mut app);
+        let marks = georef_marks(&app);
+        let at = marks.first().and_then(|m| m.image).expect("the image point is drawn");
+        assert!(at.x > 3.2 && at.y > 3.2, "{at:?}");
+    }
+
+    /// #5932: the Turn field takes degrees (a comma is a decimal point), turns nothing for what isn't a number, and writes nothing
+    /// for the turn the scan already has.
+    #[test]
+    fn the_turn_field_takes_degrees_and_refuses_the_rest() {
+        let mut app = RustGisApp::with_sample();
+        let scan = a_scan(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": scan})).unwrap();
+        georef_turn_typed(&mut app, "30");
+        assert_eq!(app.workflow.error, None, "off until Move Scan is on: nothing is asked");
+        georef_toggle_move(&mut app);
+        let revision = app.session.revision;
+        for bad in ["", "x", "30°", "1e999", "NaN", "inf"] {
+            app.workflow.error = None;
+            georef_turn_typed(&mut app, bad);
+            assert!(app.workflow.error.is_some(), "{bad:?}");
+            assert_eq!(app.session.revision, revision, "{bad:?}: nothing was done");
+        }
+        // The turn the scan has already (none is 0, and 360 is none) writes nothing.
+        for same in ["0", " 0 ", "360", "-720", "0,0"] {
+            app.workflow.error = None;
+            georef_turn_typed(&mut app, same);
+            assert_eq!((app.workflow.error.clone(), app.session.revision), (None, revision), "{same:?}");
+        }
+        // A turn is asked of the engine, in the scan's own box: its file is not here, so the error says so, not the field.
+        app.workflow.error = None;
+        georef_turn_typed(&mut app, "12,5");
+        assert!(app.workflow.error.as_deref().is_none_or(|e| !e.contains("number of degrees")), "{:?}", app.workflow.error);
     }
 
     /// #5876: Move Scan is for a scan laid over the map, and it is on for the section's scan only while the section shows it.

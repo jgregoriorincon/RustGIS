@@ -1,31 +1,39 @@
 //! Turning a scan over the map (#5932): a scan laid over a longitude/latitude box is turned about the box's centre, as seen on
 //! the Web Mercator map, and made again as a north-up grid over the bounding box of the turned box.
 
-use super::{Band, DataError, GeoTransform, Raster, Result, filled};
+use super::{Band, DataError, GeoTransform, Orientation, Raster, Result, ScanExif, filled, from_stored, to_stored};
 use rustgis_geom::{Coord, MAX_LAT, lonlat_to_merc, merc_to_lonlat};
 
 impl Raster {
+    /// For a scan made by [`Raster::turn_scan`]: the size, in pixels, of the scan it was turned from (JPEG orientation applied).
+    pub fn turned_from(&self) -> Option<(u32, u32)> {
+        self.turned_from
+    }
+
     /// This scan (a raster with no coordinates, laid over `bbox` = west, south, east, north in degrees) turned `turn` degrees
     /// clockwise on the Web Mercator map about the centre of its box: the pixels made again on a north-up grid over the
     /// bounding box of the turned box, bilinear where its four neighbours hold values and nearest where one doesn't, empty
     /// (NaN) outside the turned box. Its pixels are placed by the box and not by its own transform, so a scan laid over
     /// another box turns the same. At most `max` samples (all bands), coarser if the grid would hold more.
     ///
-    /// The pixels are spread evenly over the box as the map shows it (Mercator's y), so the turned scan is the scan as seen on
-    /// the screen, turned. Looks at Cancel between rows.
+    /// The scan is the picture the map draws unturned (columns even in longitude and rows even in latitude, as
+    /// [`Raster::place`] lays them), turned on the screen. Looks at Cancel between rows.
     pub fn turn_scan(&self, bbox: [f64; 4], turn: f64, max: usize) -> Result<Raster> {
         let [west, south, east, north] = bbox;
         if self.georeferenced {
             return Err(DataError::Format("only a raster with no coordinates can be turned".into()));
         }
         if self.overview.is_some() {
-            return Err(DataError::Format("a picture too large to read whole (read at reduced size) can't be turned: crop the file first".into()));
+            return Err(DataError::Format(
+                "a picture too large to read whole (read at reduced size) can't be turned: crop the file first".into(),
+            ));
         }
         if !turn.is_finite() {
             return Err(DataError::Format("the turn is a number of degrees".into()));
         }
         let in_map = |v: f64, limit: f64| v.is_finite() && v.abs() <= limit;
-        if !(in_map(west, 720.0) && in_map(east, 720.0) && in_map(south, MAX_LAT) && in_map(north, MAX_LAT) && west < east && south < north) {
+        if !(in_map(west, 720.0) && in_map(east, 720.0) && in_map(south, MAX_LAT) && in_map(north, MAX_LAT) && west < east && south < north)
+        {
             return Err(DataError::Format("the box is [west, south, east, north], within the map's latitudes".into()));
         }
         let bands = self.bands.len();
@@ -74,9 +82,11 @@ impl Raster {
             let y = lonlat_to_merc(Coord::new(lo.x, lat)).y - cy;
             for col in 0..ow {
                 let x = lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, lat)).x - cx;
-                // Back through the turn (counter-clockwise), then to the scan's columns and rows (even in metres).
+                // Back through the turn (counter-clockwise), then to the scan's columns (even in metres, as longitude is) and
+                // rows (even in latitude: how the unturned scan is laid and drawn).
                 let (u, v) = (x * cos - y * sin, x * sin + y * cos);
-                let (c, r) = ((u + hw) / width_m * fw, (hh - v) / height_m * fh);
+                let lat_there = merc_to_lonlat(Coord::new(cx, cy + v)).y;
+                let (c, r) = ((u + hw) / width_m * fw, (north - lat_there) / (north - south) * fh);
                 if !(0.0..fw).contains(&c) || !(0.0..fh).contains(&r) {
                     continue;
                 }
@@ -93,12 +103,71 @@ impl Raster {
         turned.width = ow as u32;
         turned.height = oh as u32;
         turned.transform = GeoTransform { origin_x: lo.x, origin_y: hi.y, pixel_width: dlon, pixel_height: -dlat };
+        // Its pixels are on the map's grid, not in a file's order: where a click is in the file is worked out from the scan's size.
+        turned.scan_orientation = None;
+        turned.turned_from = Some((self.width, self.height));
         let extent = turned.compute_extent();
         if !turned.transform.is_valid() || extent.is_empty() {
             return Err(DataError::Format("the scan's location couldn't be worked out".into()));
         }
         turned.extent = extent;
         Ok(turned)
+    }
+}
+
+/// Where `at` goes when the box `bbox` is turned `turn` degrees clockwise about its centre on the Web Mercator map (#5932).
+pub fn turned_point(bbox: [f64; 4], turn: f64, at: Coord) -> Option<Coord> {
+    about_centre(bbox, turn, at, 1.0)
+}
+
+/// The place `at` was before the box `bbox` was turned `turn` degrees: the way back of [`turned_point`].
+pub fn unturned_point(bbox: [f64; 4], turn: f64, at: Coord) -> Option<Coord> {
+    about_centre(bbox, turn, at, -1.0)
+}
+
+fn about_centre(bbox: [f64; 4], turn: f64, at: Coord, way: f64) -> Option<Coord> {
+    let [west, south, east, north] = bbox;
+    if !(bbox.iter().all(|v| v.is_finite()) && turn.is_finite() && at.x.is_finite() && at.y.is_finite())
+        || south.abs() > MAX_LAT
+        || north.abs() > MAX_LAT
+    {
+        return None;
+    }
+    let (sw, ne) = (lonlat_to_merc(Coord::new(west, south)), lonlat_to_merc(Coord::new(east, north)));
+    let (cx, cy) = ((sw.x + ne.x) / 2.0, (sw.y + ne.y) / 2.0);
+    let m = lonlat_to_merc(at);
+    let (sin, cos) = (way * turn.rem_euclid(360.0).to_radians()).sin_cos();
+    let (dx, dy) = (m.x - cx, m.y - cy);
+    // Clockwise on a map with north up: (dx, dy) goes to (dx cos + dy sin, -dx sin + dy cos).
+    let out = merc_to_lonlat(Coord::new(cx + dx * cos + dy * sin, cy - dx * sin + dy * cos));
+    (out.x.is_finite() && out.y.is_finite()).then_some(out)
+}
+
+impl Raster {
+    /// For a scan made by [`Raster::turn_scan`] from the box `bbox` and the angle `turn`, with the JPEG orientation `exif` its
+    /// layer keeps: the column and row, in the file's pixels as control points are given, of a place on the map, or `None`
+    /// where the turned picture holds no pixel of the scan (outside the turned box, or the scan wasn't turned).
+    pub fn turned_file_position(&self, bbox: [f64; 4], turn: f64, exif: Option<ScanExif>, at: Coord) -> Option<(f64, f64)> {
+        let (w, h) = self.turned_from?;
+        let [west, south, east, north] = bbox;
+        let before = unturned_point(bbox, turn, at)?;
+        let (fx, fy) = ((before.x - west) / (east - west), (north - before.y) / (north - south));
+        if !((0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy)) {
+            return None;
+        }
+        let orientation = exif.and_then(|e| Orientation::from_exif(e.orientation)).unwrap_or(Orientation::NoTransforms);
+        Some(to_stored(orientation, f64::from(w), f64::from(h), fx * f64::from(w), fy * f64::from(h)))
+    }
+
+    /// The way back of [`Raster::turned_file_position`]: where, on the map, the scan's pixel position (`col`, `row`, in the
+    /// file's pixels) is drawn on the turned picture.
+    pub fn turned_place_of(&self, bbox: [f64; 4], turn: f64, exif: Option<ScanExif>, col: f64, row: f64) -> Option<Coord> {
+        let (w, h) = self.turned_from?;
+        let [west, south, east, north] = bbox;
+        let orientation = exif.and_then(|e| Orientation::from_exif(e.orientation)).unwrap_or(Orientation::NoTransforms);
+        let (c, r) = from_stored(orientation, f64::from(w), f64::from(h), col, row);
+        let before = Coord::new(west + c / f64::from(w) * (east - west), north - r / f64::from(h) * (north - south));
+        turned_point(bbox, turn, before)
     }
 }
 
@@ -192,6 +261,88 @@ mod tests {
         assert!(near(corner(last_col, 0), (0.0, 0.0)), "top right takes the scan's top left: {:?}", corner(last_col, 0));
         assert!(near(corner(last_col, last_row), (39.0, 0.0)), "bottom right takes the scan's top right: {:?}", corner(last_col, last_row));
         assert!(near(corner(0, last_row), (39.0, 19.0)), "bottom left takes the scan's bottom right: {:?}", corner(0, last_row));
+    }
+
+    /// #5932: the scan's rows are spread evenly in latitude over its box, as `Raster::place` lays them and the map draws them
+    /// unturned, so a turn of nothing is the picture drawn now: on a tall box the middle row is at the middle latitude, not the
+    /// middle of the map's northings.
+    #[test]
+    fn the_rows_stay_even_in_latitude_as_the_unturned_scan_draws_them() {
+        let tall = [10.0, 0.0, 14.0, 60.0];
+        let mut s = scan();
+        s.place(tall).unwrap();
+        let out = s.turn_scan(tall, 0.0, MAX).unwrap();
+        let e = out.extent();
+        for row in [out.height / 4, out.height / 2, out.height * 3 / 4] {
+            let lat = e.max_y - (f64::from(row) + 0.5) * (e.max_y - e.min_y) / f64::from(out.height);
+            let want = ((tall[3] - lat) / (tall[3] - tall[1]) * 20.0 - 0.5) as f32;
+            let got = at(&out, 1, out.width / 2, row);
+            assert!((got - want).abs() < 0.8, "row {row} at {lat}°: {got} against {want}");
+        }
+    }
+
+    /// #5932: the turned picture holds the size of the scan it was made from, and no JPEG orientation of its own.
+    #[test]
+    fn a_turned_scan_remembers_the_size_it_was_made_from() {
+        let out = scan().turn_scan(BOX, 30.0, MAX).unwrap();
+        assert_eq!(out.turned_from(), Some((40, 20)));
+        assert_eq!(scan().turned_from(), None);
+        assert!(!out.scan_exif(), "its pixels are not in a file's order");
+    }
+
+    /// #5932: a click on the turned picture is taken back to the file's pixel that is drawn there, and a pixel of the file is
+    /// drawn where its place on the picture is: the position maps agree with the pixels `turn_scan` made.
+    #[test]
+    fn a_place_on_the_turned_picture_is_the_pixel_of_the_file_drawn_there() {
+        for turn in [0.0, 30.0, 90.0, 200.0, -75.0] {
+            let out = scan().turn_scan(BOX, turn, MAX).unwrap();
+            let e = out.extent();
+            let mut checked = 0;
+            for (col, row) in [
+                (out.width / 2, out.height / 2),
+                (out.width / 3, out.height / 2),
+                (out.width / 2, out.height / 3),
+                (2 * out.width / 3, 2 * out.height / 3),
+            ] {
+                let (v_col, v_row) = (at(&out, 0, col, row), at(&out, 1, col, row));
+                if v_col.is_nan() {
+                    continue;
+                }
+                let place = Coord::new(
+                    e.min_x + (f64::from(col) + 0.5) * (e.max_x - e.min_x) / f64::from(out.width),
+                    e.max_y - (f64::from(row) + 0.5) * (e.max_y - e.min_y) / f64::from(out.height),
+                );
+                let (c, r) = out.turned_file_position(BOX, turn, None, place).unwrap();
+                // Band 0 holds the column index and band 1 the row index: a pixel's centre is at index + 0.5.
+                assert!(
+                    (c - 0.5 - f64::from(v_col)).abs() < 1.2 && (r - 0.5 - f64::from(v_row)).abs() < 1.2,
+                    "{turn}°: ({c}, {r}) against ({v_col}, {v_row})"
+                );
+                let back = out.turned_place_of(BOX, turn, None, c, r).unwrap();
+                assert!((back.x - place.x).abs() < 1e-9 && (back.y - place.y).abs() < 1e-9, "{turn}°: {back:?} against {place:?}");
+                checked += 1;
+            }
+            assert!(checked > 0, "{turn}°: a pixel of the scan was looked at");
+        }
+        // Outside the turned box, or a scan that wasn't turned, there is none.
+        let out = scan().turn_scan(BOX, 45.0, MAX).unwrap();
+        let e = out.extent();
+        assert_eq!(out.turned_file_position(BOX, 45.0, None, Coord::new(e.min_x + 1e-6, e.max_y - 1e-6)), None, "the empty corner");
+        assert_eq!(scan().turned_file_position(BOX, 45.0, None, Coord::new(12.0, 51.0)), None);
+    }
+
+    /// #5932: a JPEG's orientation is taken into account: the pixel position comes back in the file's order.
+    #[test]
+    fn the_file_position_follows_the_jpeg_orientation() {
+        let exif: ScanExif = serde_json::from_str(r#"{"orientation": 6}"#).unwrap();
+        let out = scan().turn_scan(BOX, 30.0, MAX).unwrap();
+        let place = Coord::new(12.0, 51.0);
+        let plain = out.turned_file_position(BOX, 30.0, None, place).unwrap();
+        let turned = out.turned_file_position(BOX, 30.0, Some(exif), place).unwrap();
+        // Orientation 6 (turned a quarter) stores the picture sideways: its file's column is the displayed row.
+        assert!((turned.0 - plain.1).abs() < 1e-9 && (turned.1 - (40.0 - plain.0)).abs() < 1e-9, "{plain:?} {turned:?}");
+        let back = out.turned_place_of(BOX, 30.0, Some(exif), turned.0, turned.1).unwrap();
+        assert!((back.x - place.x).abs() < 1e-9 && (back.y - place.y).abs() < 1e-9, "{back:?}");
     }
 
     /// #5932: the corners of the output the turned box leaves empty are empty, and its middle is the scan's.
