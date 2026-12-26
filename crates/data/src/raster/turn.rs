@@ -69,6 +69,12 @@ impl Raster {
         // The output grid is longitude/latitude (a scan's stand-in transform): its box is the turned box's bounds.
         let (min, max_corner) = (Coord::new(cx - half_x, cy - half_y), Coord::new(cx + half_x, cy + half_y));
         let (lo, hi) = (merc_to_lonlat(min), merc_to_lonlat(max_corner));
+        // Past the map's latitudes the grid's rows would all be one clamped row: say so rather than draw them.
+        if !(hi.y <= MAX_LAT && lo.y >= -MAX_LAT) {
+            return Err(DataError::Format(
+                "turned, the scan would pass the map's latitudes: move it toward the equator or turn it less".into(),
+            ));
+        }
         let (dlon, dlat) = ((hi.x - lo.x) / ow as f64, (hi.y - lo.y) / oh as f64);
         if !(dlon.is_finite() && dlat.is_finite() && dlon > 0.0 && dlat > 0.0) {
             return Err(DataError::Format("the scan's location couldn't be worked out".into()));
@@ -287,6 +293,36 @@ mod tests {
             let got = at(&out, 1, out.width / 2, row);
             assert!((got - want).abs() < 0.8, "row {row} at {lat}°: {got} against {want}");
         }
+    }
+
+    /// #5932: a half turn keeps the rows even in latitude too (the scan's top row is at the bottom, the middle one in the middle).
+    #[test]
+    fn a_half_turn_keeps_the_rows_even_in_latitude() {
+        let tall = [10.0, 0.0, 14.0, 60.0];
+        let mut s = scan();
+        s.place(tall).unwrap();
+        let out = s.turn_scan(tall, 180.0, MAX).unwrap();
+        let e = out.extent();
+        for row in [out.height / 4, out.height / 2, out.height * 3 / 4] {
+            let lat = e.max_y - (f64::from(row) + 0.5) * (e.max_y - e.min_y) / f64::from(out.height);
+            // The point the half turn takes to `lat` is the mirror of it in Mercator, whose file row is read in latitude.
+            let c = (lonlat_to_merc(Coord::new(12.0, tall[1])).y + lonlat_to_merc(Coord::new(12.0, tall[3])).y) / 2.0;
+            let m = lonlat_to_merc(Coord::new(12.0, lat)).y;
+            let before = merc_to_lonlat(Coord::new(0.0, 2.0 * c - m)).y;
+            let want = ((tall[3] - before) / (tall[3] - tall[1]) * 20.0 - 0.5) as f32;
+            let got = at(&out, 1, out.width / 2, row);
+            assert!((got - want).abs() < 0.8, "row {row} at {lat}°: {got} against {want}");
+        }
+    }
+
+    /// #5932: a box that turned would pass the map's latitudes is refused, not drawn as one repeated row.
+    #[test]
+    fn a_turn_past_the_maps_latitudes_is_refused() {
+        let near_pole = [10.0, 80.0, 40.0, 85.0];
+        let mut s = scan();
+        s.place(near_pole).unwrap();
+        assert!(s.turn_scan(near_pole, 0.0, MAX).is_ok());
+        assert!(s.turn_scan(near_pole, 45.0, MAX).is_err());
     }
 
     /// #5932: the turned picture holds the size of the scan it was made from, and no JPEG orientation of its own.
