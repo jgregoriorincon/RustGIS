@@ -75,6 +75,11 @@ impl Raster {
         }
         let mut out: Vec<Vec<f32>> = (0..bands).map(|_| filled(ow, oh, f32::NAN)).collect::<Result<_>>()?;
         let (fw, fh) = (w as f64, h as f64);
+        // Values of a colour table are codes, not amounts: the nearest pixel's own, as the project's warp takes for one.
+        let blend = !matches!(self.color, super::ColorHint::Palette(_));
+        // A cell with no value: NaN, or the raster's no-data number.
+        let nodata = self.nodata;
+        let empty = move |v: f32| v.is_nan() || nodata.is_some_and(|n| f64::from(v) == n);
         for row in 0..oh {
             crate::progress::check()?;
             // The row's northing: the grid is even in latitude, not in metres.
@@ -93,7 +98,7 @@ impl Raster {
                 let dst = row * ow + col;
                 for (o, band) in out.iter_mut().zip(self.bands.iter()) {
                     if let Some(slot) = o.get_mut(dst) {
-                        *slot = sample(&band.data, w, h, c, r);
+                        *slot = sample(&band.data, w, h, c, r, blend, empty);
                     }
                 }
             }
@@ -173,12 +178,15 @@ impl Raster {
 
 /// The value at the image position (`c`, `r`), in columns and rows from the top-left corner: bilinear between the four pixel
 /// centres around it, the nearest pixel's own where one of them is empty (NaN), empty where the nearest is.
-fn sample(data: &[f32], w: usize, h: usize, c: f64, r: f64) -> f32 {
+fn sample(data: &[f32], w: usize, h: usize, c: f64, r: f64, blend: bool, empty: impl Fn(f32) -> bool) -> f32 {
     let at = |col: usize, row: usize| data.get(row * w + col).copied().unwrap_or(f32::NAN);
     let (nearest_col, nearest_row) = ((c as usize).min(w - 1), (r as usize).min(h - 1));
     let own = at(nearest_col, nearest_row);
-    if own.is_nan() {
+    if empty(own) {
         return f32::NAN;
+    }
+    if !blend {
+        return own;
     }
     // The pixel centres are at +0.5: the four around (c, r) start at the centre before it.
     let (fc, fr) = (c - 0.5, r - 0.5);
@@ -187,7 +195,7 @@ fn sample(data: &[f32], w: usize, h: usize, c: f64, r: f64) -> f32 {
     let (c1, r1) = ((c0 + 1).min(w - 1), (r0 + 1).min(h - 1));
     let (tc, tr) = ((fc - c0 as f64).clamp(0.0, 1.0) as f32, (fr - r0 as f64).clamp(0.0, 1.0) as f32);
     let (a, b, d, e) = (at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1));
-    if [a, b, d, e].iter().any(|v| v.is_nan()) {
+    if [a, b, d, e].iter().any(|v| empty(*v)) {
         return own;
     }
     (a * (1.0 - tc) + b * tc) * (1.0 - tr) + (d * (1.0 - tc) + e * tc) * tr
@@ -345,6 +353,25 @@ mod tests {
         assert!((back.x - place.x).abs() < 1e-9 && (back.y - place.y).abs() < 1e-9, "{back:?}");
     }
 
+    /// #5932: the values of a colour table are codes: a turn gives the nearest pixel's own, never a blend of two codes, and the
+    /// raster's no-data number is empty as NaN is.
+    #[test]
+    fn a_colour_table_is_not_blended_and_no_data_is_empty() {
+        let mut s = scan();
+        s.color = ColorHint::Palette(vec![[0, 0, 0, 255]; 256]);
+        // Alternate codes 2 and 200 by column: a blend would make values between them.
+        s.bands[0].data = (0..40 * 20).map(|i| if (i % 40) % 2 == 0 { 2.0 } else { 200.0 }).collect();
+        let out = s.turn_scan(BOX, 30.0, MAX).unwrap();
+        assert!(out.bands[0].data.iter().all(|v| v.is_nan() || *v == 2.0 || *v == 200.0), "only the codes it had");
+        // A no-data number is not smeared into its neighbours: bilinear would make 50 next to the 100s.
+        let mut s = scan();
+        s.nodata = Some(0.0);
+        s.bands[0].data = (0..40 * 20).map(|i| if (i % 40) < 20 { 0.0 } else { 100.0 }).collect();
+        let out = s.turn_scan(BOX, 0.0, MAX).unwrap();
+        let odd: Vec<f32> = out.bands[0].data.iter().copied().filter(|v| !(v.is_nan() || (*v - 100.0).abs() < 1e-3)).take(5).collect();
+        assert!(odd.is_empty(), "no value between no-data and 100: {odd:?}");
+    }
+
     /// #5932: the corners of the output the turned box leaves empty are empty, and its middle is the scan's.
     #[test]
     fn what_the_turned_box_leaves_out_is_empty_and_the_middle_is_the_scans() {
@@ -363,12 +390,17 @@ mod tests {
         assert_eq!((a.width, a.height), (b.width, b.height));
         assert!(a.bands[0].data.iter().zip(&b.bands[0].data).all(|(x, y)| x.to_bits() == y.to_bits()), "the same pixels");
         let round = scan().turn_scan(BOX, 390.0, MAX).unwrap();
-        assert_eq!((a.width, a.height), (round.width, round.height), "390° is 30°");
+        let same = |x: &Raster, y: &Raster| {
+            (x.width, x.height) == (y.width, y.height)
+                && x.extent() == y.extent()
+                && x.bands.iter().zip(&y.bands).all(|(p, q)| p.data.iter().zip(&q.data).all(|(u, v)| u.to_bits() == v.to_bits()))
+        };
+        assert!(same(&a, &round), "390° is 30°: the same extent and pixels");
         // Laid over another box, the scan turns the same way: its pixels are placed by the box given.
         let mut other = scan();
         other.place([0.0, 0.0, 1.0, 1.0]).unwrap();
         let c = other.turn_scan(BOX, 30.0, MAX).unwrap();
-        assert_eq!((a.width, a.height), (c.width, c.height));
+        assert!(same(&a, &c), "the same extent and pixels");
     }
 
     /// #5932: a grid that would hold more than `max` samples is made coarser, not refused.

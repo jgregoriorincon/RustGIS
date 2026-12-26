@@ -2599,6 +2599,27 @@ mod tests {
         assert_eq!(extent(&app), original);
     }
 
+    /// #5932: a turn runs off the frame; a move asked while it is still under way waits behind it, so the two land in the order they
+    /// were asked and the later one is not applied under the earlier one's pixels.
+    #[test]
+    fn a_move_asked_while_a_turn_runs_waits_behind_it() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        let state = |app: &RustGisApp| {
+            let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+            (r.placement.unwrap(), r.turn)
+        };
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0]})).unwrap();
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "neither was applied on the frame");
+        landed(&mut app, 60);
+        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], None), "the move asked last is the one that stands");
+    }
+
     #[test]
     fn whole_run_by_id_lands_model_with_one_undo_step() {
         let mut app = RustGisApp::with_sample();
@@ -3153,6 +3174,7 @@ mod tests {
                 "profile.autoComplete" | "profile.create" | "profile.crossSection" => {
                     json!({"layer": dem_id, "points": [[0.5, 0.5], [1.5, 1.5]]})
                 }
+                "raster.moveScan" => json!({"turn": 30}),
                 "raster.spectral" => json!({"layer": dem_id}),
                 "style.apply" => json!({"layer": polygon_id, "name": "Areas"}),
                 _ => json!({}),

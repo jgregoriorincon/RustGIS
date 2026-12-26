@@ -6102,10 +6102,11 @@ mod tests {
             georef_turn_typed(&mut app, same);
             assert_eq!((app.workflow.error.clone(), app.session.revision), (None, revision), "{same:?}");
         }
-        // A turn is asked of the engine, in the scan's own box: its file is not here, so the error says so, not the field.
+        // A turn is asked of the engine: its file is not here, so the engine's own error stands, not the field's.
         app.workflow.error = None;
         georef_turn_typed(&mut app, "12,5");
-        assert!(app.workflow.error.as_deref().is_none_or(|e| !e.contains("number of degrees")), "{:?}", app.workflow.error);
+        let error = app.workflow.error.as_deref().expect("the engine was asked and could not read the file");
+        assert!(!error.contains("number of degrees"), "{error}");
     }
 
     /// #5876: Move Scan is for a scan laid over the map, and it is on for the section's scan only while the section shows it.

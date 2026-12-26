@@ -1431,7 +1431,8 @@ fn command_keeps_scan_fit(id: &str, params: &Value) -> bool {
 /// the scan over its box unturned where it runs.
 fn command_turns_scan(id: &str, params: &Value) -> bool {
     match id {
-        "raster.moveScan" => params.get("turn").is_some_and(|t| !t.is_null()),
+        // A turn of nothing (0, a whole number of turns) turns nothing: an older reader lays it the same.
+        "raster.moveScan" => params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| d.rem_euclid(360.0) != 0.0)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_turns_scan)),
         _ => false,
     }
@@ -6320,6 +6321,7 @@ mod tests {
             (&["scan-fit"], "raster.georeference", json!({"layer": "plate", "transform": "affine", "points": [], "keepSource": true})),
             (&["scan-turn"], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4], "turn": 30})),
             (&[], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4]})),
+            (&[], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4], "turn": 360})),
             (&[], "raster.georeference", json!({"layer": "plate", "transform": "affine", "points": []})),
             (&[], "layer.addData", json!({"path": "roads.kml", "layer": "roads"})),
             (&[], "layer.addDataText", json!({"fileName": "points.kml", "text": "<kml><Placemark/></kml>"})),

@@ -246,7 +246,8 @@ fn a_turn_that_is_not_one_is_refused_and_the_scan_stays() {
     assert_eq!((layer(&s).turn, cells(&s), extent_of(&s)), (Some(20.0), cells0, e0));
     // Huge angles are taken mod 360, not refused.
     s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 1e300})).unwrap();
-    assert!(layer(&s).turn.is_none_or(|t| (0.0..360.0).contains(&t)));
+    let want = 1e300_f64.rem_euclid(360.0);
+    assert_eq!(layer(&s).turn, Some(want).filter(|t| *t != 0.0), "taken mod 360, not refused");
 }
 
 #[test]
