@@ -1,0 +1,250 @@
+//! Turning a scan over the map (#5932): a scan laid over a longitude/latitude box is turned about the box's centre, as seen on
+//! the Web Mercator map, and made again as a north-up grid over the bounding box of the turned box.
+
+use super::{Band, DataError, GeoTransform, Raster, Result, filled};
+use rustgis_geom::{Coord, MAX_LAT, lonlat_to_merc, merc_to_lonlat};
+
+impl Raster {
+    /// This scan (a raster with no coordinates, laid over `bbox` = west, south, east, north in degrees) turned `turn` degrees
+    /// clockwise on the Web Mercator map about the centre of its box: the pixels made again on a north-up grid over the
+    /// bounding box of the turned box, bilinear where its four neighbours hold values and nearest where one doesn't, empty
+    /// (NaN) outside the turned box. Its pixels are placed by the box and not by its own transform, so a scan laid over
+    /// another box turns the same. At most `max` samples (all bands), coarser if the grid would hold more.
+    ///
+    /// The pixels are spread evenly over the box as the map shows it (Mercator's y), so the turned scan is the scan as seen on
+    /// the screen, turned. Looks at Cancel between rows.
+    pub fn turn_scan(&self, bbox: [f64; 4], turn: f64, max: usize) -> Result<Raster> {
+        let [west, south, east, north] = bbox;
+        if self.georeferenced {
+            return Err(DataError::Format("only a raster with no coordinates can be turned".into()));
+        }
+        if self.overview.is_some() {
+            return Err(DataError::Format("a picture too large to read whole (read at reduced size) can't be turned: crop the file first".into()));
+        }
+        if !turn.is_finite() {
+            return Err(DataError::Format("the turn is a number of degrees".into()));
+        }
+        let in_map = |v: f64, limit: f64| v.is_finite() && v.abs() <= limit;
+        if !(in_map(west, 720.0) && in_map(east, 720.0) && in_map(south, MAX_LAT) && in_map(north, MAX_LAT) && west < east && south < north) {
+            return Err(DataError::Format("the box is [west, south, east, north], within the map's latitudes".into()));
+        }
+        let bands = self.bands.len();
+        let (w, h) = (self.width as usize, self.height as usize);
+        if bands == 0 || w == 0 || h == 0 || self.bands.iter().any(|b| b.data.len() != w * h) {
+            return Err(DataError::Format("the scan has no pixels to turn".into()));
+        }
+        // Web Mercator metres, the plane the turn is made in.
+        let (sw, ne) = (lonlat_to_merc(Coord::new(west, south)), lonlat_to_merc(Coord::new(east, north)));
+        let (width_m, height_m) = (ne.x - sw.x, ne.y - sw.y);
+        let (cx, cy) = ((sw.x + ne.x) / 2.0, (sw.y + ne.y) / 2.0);
+        // A turn of a whole round (and of 360° more) is the same turn.
+        let (sin, cos) = (turn.rem_euclid(360.0)).to_radians().sin_cos();
+        // The turned box's corners as offsets from the centre, clockwise: (dx, dy) goes to (dx cos + dy sin, -dx sin + dy cos).
+        let (hw, hh) = (width_m / 2.0, height_m / 2.0);
+        let (half_x, half_y) = ((hw * cos).abs() + (hh * sin).abs(), (hw * sin).abs() + (hh * cos).abs());
+        // The output's pixels as large on the map as the scan's, the square root of their area, coarser to fit `max`.
+        let mut cell = ((width_m / w as f64) * (height_m / h as f64)).sqrt();
+        let size = |cell: f64| ((2.0 * half_x / cell).ceil().max(1.0), (2.0 * half_y / cell).ceil().max(1.0));
+        let (mut ow, mut oh) = size(cell);
+        for _ in 0..64 {
+            if ow * oh * bands as f64 <= max as f64 && ow <= f64::from(u32::MAX) && oh <= f64::from(u32::MAX) {
+                break;
+            }
+            // At least 1% coarser each step, so a size rounded up past the limit still shrinks.
+            cell *= ((ow * oh * bands as f64) / (max.max(1) as f64)).sqrt().max(1.01);
+            (ow, oh) = size(cell);
+        }
+        if !(cell.is_finite() && ow * oh * bands as f64 <= max as f64) {
+            return Err(DataError::Format(format!("{w} × {h} pixels turned is too large to make here")));
+        }
+        let (ow, oh) = (ow as usize, oh as usize);
+        // The output grid is longitude/latitude (a scan's stand-in transform): its box is the turned box's bounds.
+        let (min, max_corner) = (Coord::new(cx - half_x, cy - half_y), Coord::new(cx + half_x, cy + half_y));
+        let (lo, hi) = (merc_to_lonlat(min), merc_to_lonlat(max_corner));
+        let (dlon, dlat) = ((hi.x - lo.x) / ow as f64, (hi.y - lo.y) / oh as f64);
+        if !(dlon.is_finite() && dlat.is_finite() && dlon > 0.0 && dlat > 0.0) {
+            return Err(DataError::Format("the scan's location couldn't be worked out".into()));
+        }
+        let mut out: Vec<Vec<f32>> = (0..bands).map(|_| filled(ow, oh, f32::NAN)).collect::<Result<_>>()?;
+        let (fw, fh) = (w as f64, h as f64);
+        for row in 0..oh {
+            crate::progress::check()?;
+            // The row's northing: the grid is even in latitude, not in metres.
+            let lat = hi.y - (row as f64 + 0.5) * dlat;
+            let y = lonlat_to_merc(Coord::new(lo.x, lat)).y - cy;
+            for col in 0..ow {
+                let x = lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, lat)).x - cx;
+                // Back through the turn (counter-clockwise), then to the scan's columns and rows (even in metres).
+                let (u, v) = (x * cos - y * sin, x * sin + y * cos);
+                let (c, r) = ((u + hw) / width_m * fw, (hh - v) / height_m * fh);
+                if !(0.0..fw).contains(&c) || !(0.0..fh).contains(&r) {
+                    continue;
+                }
+                let dst = row * ow + col;
+                for (o, band) in out.iter_mut().zip(self.bands.iter()) {
+                    if let Some(slot) = o.get_mut(dst) {
+                        *slot = sample(&band.data, w, h, c, r);
+                    }
+                }
+            }
+        }
+        let mut turned = self.clone();
+        turned.bands = out.into_iter().zip(self.bands.iter()).map(|(data, band)| Band { data, ..band.clone() }).collect();
+        turned.width = ow as u32;
+        turned.height = oh as u32;
+        turned.transform = GeoTransform { origin_x: lo.x, origin_y: hi.y, pixel_width: dlon, pixel_height: -dlat };
+        let extent = turned.compute_extent();
+        if !turned.transform.is_valid() || extent.is_empty() {
+            return Err(DataError::Format("the scan's location couldn't be worked out".into()));
+        }
+        turned.extent = extent;
+        Ok(turned)
+    }
+}
+
+/// The value at the image position (`c`, `r`), in columns and rows from the top-left corner: bilinear between the four pixel
+/// centres around it, the nearest pixel's own where one of them is empty (NaN), empty where the nearest is.
+fn sample(data: &[f32], w: usize, h: usize, c: f64, r: f64) -> f32 {
+    let at = |col: usize, row: usize| data.get(row * w + col).copied().unwrap_or(f32::NAN);
+    let (nearest_col, nearest_row) = ((c as usize).min(w - 1), (r as usize).min(h - 1));
+    let own = at(nearest_col, nearest_row);
+    if own.is_nan() {
+        return f32::NAN;
+    }
+    // The pixel centres are at +0.5: the four around (c, r) start at the centre before it.
+    let (fc, fr) = (c - 0.5, r - 0.5);
+    let (c0, r0) = (fc.floor().max(0.0), fr.floor().max(0.0));
+    let (c0, r0) = (c0 as usize, r0 as usize);
+    let (c1, r1) = ((c0 + 1).min(w - 1), (r0 + 1).min(h - 1));
+    let (tc, tr) = ((fc - c0 as f64).clamp(0.0, 1.0) as f32, (fr - r0 as f64).clamp(0.0, 1.0) as f32);
+    let (a, b, d, e) = (at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1));
+    if [a, b, d, e].iter().any(|v| v.is_nan()) {
+        return own;
+    }
+    (a * (1.0 - tc) + b * tc) * (1.0 - tr) + (d * (1.0 - tc) + e * tc) * tr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::{ColorHint, Crs, GeoTransform};
+    use rustgis_geom::{Coord, lonlat_to_merc, merc_to_lonlat};
+
+    const BOX: [f64; 4] = [10.0, 50.0, 14.0, 52.0];
+    const MAX: usize = 4_000_000;
+
+    /// A 40 × 20 scan with no coordinates, laid over [`BOX`]: band 0 holds each pixel's column and band 1 its row.
+    fn scan() -> Raster {
+        let (w, h) = (40_usize, 20_usize);
+        let cols: Vec<f32> = (0..w * h).map(|i| (i % w) as f32).collect();
+        let rows: Vec<f32> = (0..w * h).map(|i| (i / w) as f32).collect();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        let mut r = Raster::new("page", 40, 20, vec![cols, rows], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        r.georeferenced = false;
+        r.place(BOX).unwrap();
+        r
+    }
+
+    fn at(r: &Raster, band: usize, col: u32, row: u32) -> f32 {
+        r.bands[band].data[row as usize * r.width as usize + col as usize]
+    }
+
+    /// The bounding box, in degrees, of `bbox` turned `turn` degrees clockwise about its centre on the Web Mercator map, worked
+    /// out here from the corners.
+    fn turned_bounds(bbox: [f64; 4], turn: f64) -> [f64; 4] {
+        let (sw, ne) = (lonlat_to_merc(Coord::new(bbox[0], bbox[1])), lonlat_to_merc(Coord::new(bbox[2], bbox[3])));
+        let (cx, cy) = ((sw.x + ne.x) / 2.0, (sw.y + ne.y) / 2.0);
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let corners = [(sw.x, sw.y), (ne.x, sw.y), (ne.x, ne.y), (sw.x, ne.y)].map(|(x, y)| {
+            let (dx, dy) = (x - cx, y - cy);
+            (cx + dx * cos + dy * sin, cy - dx * sin + dy * cos)
+        });
+        let xs = corners.map(|c| c.0);
+        let ys = corners.map(|c| c.1);
+        let (min_x, max_x) = (xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max));
+        let (min_y, max_y) = (ys.iter().copied().fold(f64::MAX, f64::min), ys.iter().copied().fold(f64::MIN, f64::max));
+        let (a, b) = (merc_to_lonlat(Coord::new(min_x, min_y)), merc_to_lonlat(Coord::new(max_x, max_y)));
+        [a.x, a.y, b.x, b.y]
+    }
+
+    /// #5932: the turned scan lies over the bounding box of the turned box, as seen on the map.
+    #[test]
+    fn a_turned_scan_covers_the_bounding_box_of_the_turned_box() {
+        for turn in [30.0, 90.0, -20.0, 200.0] {
+            let out = scan().turn_scan(BOX, turn, MAX).unwrap();
+            let e = out.extent();
+            let want = turned_bounds(BOX, turn);
+            let got = [e.min_x, e.min_y, e.max_x, e.max_y];
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{turn}°: {got:?} against {want:?}");
+            assert!(!out.georeferenced, "{turn}°: still a scan");
+            assert_eq!(out.bands.len(), 2);
+        }
+    }
+
+    /// #5932: a quarter turn clockwise takes each corner of the scan to the next one: the top left to the top right, and so on.
+    #[test]
+    fn a_quarter_turn_takes_each_corner_to_the_next() {
+        let out = scan().turn_scan(BOX, 90.0, MAX).unwrap();
+        let (last_col, last_row) = (out.width - 1, out.height - 1);
+        let corner = |col: u32, row: u32| (at(&out, 0, col, row), at(&out, 1, col, row));
+        let near = |got: (f32, f32), want: (f32, f32)| (got.0 - want.0).abs() < 2.5 && (got.1 - want.1).abs() < 2.5;
+        assert!(near(corner(0, 0), (0.0, 19.0)), "top left takes the scan's bottom left: {:?}", corner(0, 0));
+        assert!(near(corner(last_col, 0), (0.0, 0.0)), "top right takes the scan's top left: {:?}", corner(last_col, 0));
+        assert!(near(corner(last_col, last_row), (39.0, 0.0)), "bottom right takes the scan's top right: {:?}", corner(last_col, last_row));
+        assert!(near(corner(0, last_row), (39.0, 19.0)), "bottom left takes the scan's bottom right: {:?}", corner(0, last_row));
+    }
+
+    /// #5932: the corners of the output the turned box leaves empty are empty, and its middle is the scan's.
+    #[test]
+    fn what_the_turned_box_leaves_out_is_empty_and_the_middle_is_the_scans() {
+        let out = scan().turn_scan(BOX, 45.0, MAX).unwrap();
+        for (col, row) in [(0, 0), (out.width - 1, 0), (0, out.height - 1), (out.width - 1, out.height - 1)] {
+            assert!(at(&out, 0, col, row).is_nan() && at(&out, 1, col, row).is_nan(), "({col}, {row}) is outside the turned box");
+        }
+        let (mid_col, mid_row) = (at(&out, 0, out.width / 2, out.height / 2), at(&out, 1, out.width / 2, out.height / 2));
+        assert!((mid_col - 20.0).abs() < 1.5 && (mid_row - 10.0).abs() < 1.5, "the centre of the scan: {mid_col}, {mid_row}");
+    }
+
+    /// #5932: turning is made from the scan and the box alone, so it gives the same each time and a turn of a whole round is none.
+    #[test]
+    fn a_turn_is_made_from_the_scan_and_the_box_alone() {
+        let (a, b) = (scan().turn_scan(BOX, 30.0, MAX).unwrap(), scan().turn_scan(BOX, 30.0, MAX).unwrap());
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        assert!(a.bands[0].data.iter().zip(&b.bands[0].data).all(|(x, y)| x.to_bits() == y.to_bits()), "the same pixels");
+        let round = scan().turn_scan(BOX, 390.0, MAX).unwrap();
+        assert_eq!((a.width, a.height), (round.width, round.height), "390° is 30°");
+        // Laid over another box, the scan turns the same way: its pixels are placed by the box given.
+        let mut other = scan();
+        other.place([0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = other.turn_scan(BOX, 30.0, MAX).unwrap();
+        assert_eq!((a.width, a.height), (c.width, c.height));
+    }
+
+    /// #5932: a grid that would hold more than `max` samples is made coarser, not refused.
+    #[test]
+    fn a_big_turn_is_made_coarser_not_refused() {
+        let out = scan().turn_scan(BOX, 30.0, 400).unwrap();
+        assert!(out.width as usize * out.height as usize * out.bands.len() <= 400, "{} x {}", out.width, out.height);
+        assert!(out.width >= 1 && out.height >= 1);
+    }
+
+    /// #5932: what is no scan, no box or no angle is refused, with the scan as it was.
+    #[test]
+    fn a_turn_of_what_is_no_turn_is_refused() {
+        let s = scan();
+        assert!(s.turn_scan(BOX, 30.0, MAX).is_ok(), "the same call with a good angle is made");
+        for turn in [f64::NAN, f64::INFINITY] {
+            assert!(s.turn_scan(BOX, turn, MAX).is_err(), "{turn}");
+        }
+        for bad in [[14.0, 50.0, 10.0, 52.0], [10.0, 52.0, 14.0, 50.0], [10.0, 50.0, f64::NAN, 52.0], [10.0, -86.0, 14.0, 52.0]] {
+            assert!(s.turn_scan(bad, 30.0, MAX).is_err(), "{bad:?}");
+        }
+        let mut grounded = scan();
+        grounded.georeferenced = true;
+        assert!(grounded.turn_scan(BOX, 30.0, MAX).is_err(), "a raster with coordinates of its own");
+        let mut reduced = scan();
+        reduced.overview = Some((400, 200));
+        assert!(reduced.turn_scan(BOX, 30.0, MAX).is_err(), "a picture read reduced");
+        assert!(s.turn_scan(BOX, 30.0, 0).is_err(), "no room at all");
+    }
+}
