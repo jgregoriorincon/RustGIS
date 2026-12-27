@@ -369,3 +369,31 @@ fn a_turned_scan_whose_file_is_gone_says_how_out() {
         s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [11.0, 20.0, 15.0, 22.0], "turn": 30})).expect_err("no file");
     assert!(error.contains("put the file back, or Undo"), "{error}");
 }
+
+/// The command, the policy, the saved-step check and the queue read a move through `ScanMove`, so each says the same of one that
+/// isn't one: the box, then the angle.
+#[test]
+fn a_move_is_read_once_for_everyone() {
+    use crate::cmd::imagery::ScanMove;
+    let at = |turn: Value| ScanMove::parse(&json!({"extent": [1, 2, 3, 4], "turn": turn}));
+    let moves = ScanMove::parse(&json!({"extent": [1, 2, 3, 4]})).unwrap();
+    assert_eq!(moves.bbox, [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(moves.turn_after(Some(30.0)), Some(30.0), "no turn given keeps the angle the scan has");
+    assert_eq!(moves.turn_after(None), None);
+    assert_eq!(at(Value::Null).unwrap(), moves, "null is none given");
+    assert_eq!(at(json!(0)).unwrap().turn_after(Some(30.0)), None, "0 turns it back");
+    assert_eq!(at(json!(720)).unwrap().turn_after(Some(30.0)), None, "so does a whole number of turns");
+    assert_eq!(at(json!(-90)).unwrap().turn_after(None), Some(270.0));
+    assert_eq!(at(json!(-0.0)).unwrap().turn_after(Some(30.0)), None, "-0.0 is no turn, not an angle of -0");
+    for bad in [json!("30"), json!(true), json!([30])] {
+        assert!(at(bad.clone()).is_err(), "{bad} is not an angle");
+    }
+    assert!(ScanMove::parse(&json!({"extent": [3, 2, 1, 4]})).is_err(), "west below east");
+    assert!(ScanMove::parse(&json!({"turn": 30})).is_err(), "no box");
+}
+
+#[test]
+fn a_turn_of_negative_zero_is_zero() {
+    assert!(rustgis_map::raster::turn_degrees(-0.0).is_sign_positive());
+    assert!(rustgis_map::raster::turn_degrees(-360.0).is_sign_positive());
+}
