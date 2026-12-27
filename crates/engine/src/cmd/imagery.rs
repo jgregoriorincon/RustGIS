@@ -1103,7 +1103,8 @@ fn warp_plan(
             plan.from_file = Some(Box::new(raster));
         }
     } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
-        // A new layer from a fitted or turned scan is made from its file, not from the pixels of its fit or turn.
+        // A fit with no keepSource of a fitted or turned scan (a new layer, or the layer's own raster replaced) is made from its
+        // file, not from the pixels of its fit or turn.
         if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
