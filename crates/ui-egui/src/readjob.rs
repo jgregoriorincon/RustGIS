@@ -147,10 +147,6 @@ impl Reads {
     }
 }
 
-/// What `edit.undo` answers when it only left a Move Scan: no step was undone ([`Reads::cancel_scan_moves`]), and an Undo jump does
-/// not count it as one.
-pub(crate) const LEFT_MOVE_SCAN: &str = "raster.moveScan";
-
 /// A command asked for, with where it was asked: the project, map and layer then open.
 /// A reload also retains its source and confirmed editable state until it lands.
 struct Asked {
@@ -1147,6 +1143,21 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
 /// Runs the command a read was for once it's done (or says why it wasn't), then starts the next
 /// waiting: called every frame. `true` while one is under way or waiting.
 pub fn land(app: &mut RustGisApp) -> bool {
+    let before = app.session.state();
+    let more = land_reads(app);
+    // What landed here is work asked before the moves still in the queue: it is not a step made after them, so Undo still finds them
+    // the last (`cancel_scan_moves`). A step made by the user is made between two of these calls, never inside one.
+    let after = app.session.state();
+    if after != before {
+        let live = app.reads.job.iter_mut().map(|j| &mut j.asked).chain(app.reads.waiting.iter_mut());
+        for asked in live.filter(|a| a.history == before) {
+            asked.history = after;
+        }
+    }
+    more
+}
+
+fn land_reads(app: &mut RustGisApp) -> bool {
     // History an ended edit set aside comes back now, not at the next command: Undo must see it.
     app.session.reclaim_rooms();
     // Each one's caller hears why; the notices say it once a kind, with a count.
@@ -2908,6 +2919,33 @@ mod tests {
         assert_eq!(pending_scan_move(&app, id), None);
         landed(&mut app, 120);
         assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None, "the turn did not land");
+    }
+
+    /// #5932: a move that waits behind another that lands is still the last thing asked when it lands: Undo takes the landed step
+    /// only after leaving the waiting move, not first with the move landing on top of the undone state.
+    #[test]
+    fn a_move_waiting_behind_one_that_lands_is_still_left_by_undo() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        let depth = app.session.undo_depth();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.session.undo_depth() == depth {
+            assert!(land(&mut app) && std::time::Instant::now() < end, "the first move never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy polling for background read completion
+        }
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 60.0)), "the second still waits or runs");
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan", "Undo leaves it first");
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, Some(30.0), "only the first landed");
     }
 
     /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every

@@ -5426,7 +5426,7 @@ impl RustGisApp {
             && self.reads.cancel_scan_moves(layer, self.session.state())
         {
             // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was cancelled).
-            return Ok(json!({"cancelled": readjob::LEFT_MOVE_SCAN}));
+            return Ok(json!({"cancelled": chrome::LEFT_MOVE_SCAN}));
         }
         let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));

@@ -370,7 +370,7 @@ fn a_turned_scan_whose_file_is_gone_says_how_out() {
     assert!(error.contains("put the file back, or Undo"), "{error}");
 }
 
-/// The command, the policy, the saved-step check and the queue read a move through `ScanMove`, so each says the same of one that
+/// The command, the policy and the queue read a move through `ScanMove`, so each says the same of one that
 /// isn't one: the box, then the angle.
 #[test]
 fn a_move_is_read_once_for_everyone() {

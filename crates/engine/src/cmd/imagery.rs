@@ -385,8 +385,8 @@ fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     Ok([w, south, e, north])
 }
 
-/// What a `raster.moveScan` asks for: the box and the angle, read once, as the command, the policy, the queue and the saved-step
-/// check all read them (#5932).
+/// What a `raster.moveScan` asks for: the box and the angle, read once, as the command, its read-ahead, the policy and the pane's
+/// queue all read them (#5932).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanMove {
     pub bbox: [f64; 4],
