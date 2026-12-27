@@ -748,17 +748,23 @@ pub(crate) fn busy(app: &RustGisApp) -> bool {
     app.reads.job.is_some() || !app.reads.waiting.is_empty() || !app.reads.cancelled.is_empty()
 }
 
-/// The turn the last `raster.moveScan` still under way or waiting (in the order they were asked) will leave `layer` at, in degrees
-/// from 0 up to 360: until it lands the scan still has its old turn, and a typed angle or a drag is worked out from this one (#5932).
-/// `None` when no move of that layer is in the queue, so the scan's own turn is the one.
-pub(crate) fn pending_scan_turn(app: &RustGisApp, layer: u32) -> Option<f64> {
+/// The box and the turn (degrees, from 0 up to 360) the last `raster.moveScan` of `layer` still under way or waiting (in the order
+/// they were asked) leaves it at: until it lands the scan still has its old state, and the outline, a drag, a typed angle and the
+/// next move are worked out from this one (#5932). `None` when no move of that layer is in the queue, so the scan's own are the
+/// ones. One that was cancelled or whose project went counts for nothing.
+pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
     app.reads
         .job
         .iter()
+        .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
         .chain(app.reads.waiting.iter())
         .rfind(|a| a.command == "raster.moveScan" && a.params.get("layer").and_then(Value::as_u64) == Some(u64::from(layer)))
-        .map(|a| a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees))
+        .and_then(|a| {
+            let extent: Vec<f64> = a.params.get("extent")?.as_array()?.iter().filter_map(Value::as_f64).collect();
+            let turn = a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
+            Some((<[f64; 4]>::try_from(extent).ok().filter(|b| b.iter().all(|v| v.is_finite()))?, turn))
+        })
 }
 
 /// Why a command asked for can't run now: what was open when it was asked isn't any more.
@@ -2683,6 +2689,31 @@ mod tests {
         assert_eq!(app.workflow.error, None);
         assert_eq!(turn(&app), None, "the 0 typed last stands");
         assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing asked once the reads are done");
+    }
+
+    /// #5932: the box a queued move leaves the scan in is the one the next input starts from, as its angle is: a move to a new place
+    /// waiting in the queue is not lost to an angle typed before it lands.
+    #[test]
+    fn a_turn_typed_behind_a_queued_move_keeps_its_box() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        let state = |app: &RustGisApp| {
+            let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+            (r.placement.unwrap(), r.turn)
+        };
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 30})).unwrap();
+        assert_eq!(crate::analysispane::georef_move_active(&app), Some((id, [1.0, 1.0, 5.0, 5.0])), "the box asked, while it waits");
+        crate::analysispane::georef_turn_typed(&mut app, "45");
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], Some(45.0)), "the angle typed after the move keeps the move's box");
+        assert_eq!(crate::analysispane::georef_move_active(&app), Some((id, [1.0, 1.0, 5.0, 5.0])), "nothing queued: the installed box");
     }
 
     /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.

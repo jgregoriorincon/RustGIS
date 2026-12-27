@@ -1347,15 +1347,15 @@ pub(crate) fn georef_scan_movable(app: &RustGisApp) -> Option<(u32, (u64, u64), 
     Some((layer.id, (app.session.map().instance_id(), layer.instance_id()), raster.placement?))
 }
 
-/// The turn a queued or running Move Scan of `layer` leaves it at. The browser has no read queue: a turn there is made inline,
-/// never pending.
+/// The box and turn a queued or running Move Scan of `layer` leaves it at. The browser has no read queue: a turn there is made
+/// inline, never pending.
 #[cfg(not(target_arch = "wasm32"))]
-fn pending_scan_turn(app: &RustGisApp, layer: u32) -> Option<f64> {
-    crate::readjob::pending_scan_turn(app, layer)
+fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
+    crate::readjob::pending_scan_move(app, layer)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn pending_scan_turn(_app: &RustGisApp, _layer: u32) -> Option<f64> {
+fn pending_scan_move(_app: &RustGisApp, _layer: u32) -> Option<([f64; 4], f64)> {
     None
 }
 
@@ -1363,7 +1363,7 @@ fn pending_scan_turn(_app: &RustGisApp, _layer: u32) -> Option<f64> {
 pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
     let layer = georef_active_raster(app);
     // A turn asked and still queued or being made is the scan's turn for what comes next, whatever else changes meanwhile.
-    if let Some(turn) = layer.and_then(|l| pending_scan_turn(app, l.id)) {
+    if let Some((_, turn)) = layer.and_then(|l| pending_scan_move(app, l.id)) {
         return turn;
     }
     // A project file is hostile input: a turn it holds outside 0-360 is read as the angle it means.
@@ -1391,6 +1391,8 @@ pub(crate) fn georef_move_active(app: &RustGisApp) -> Option<(u32, [f64; 4])> {
     let key = app.workflow.georef_move?;
     let shown = app.ui.shows(crate::RightPane::Workflows) && app.workflow.section == "georeference";
     let (id, now, bbox) = georef_scan_movable(app)?;
+    // The box a move still waiting in the queue leaves it in, as the angle is: the next input goes on from what was asked.
+    let bbox = pending_scan_move(app, id).map_or(bbox, |(asked, _)| asked);
     (shown && now == key && app.workflow.pick.is_none() && georef_move_view_ok(app)).then_some((id, bbox))
 }
 
