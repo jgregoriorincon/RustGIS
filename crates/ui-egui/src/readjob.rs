@@ -1145,12 +1145,13 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
 pub fn land(app: &mut RustGisApp) -> bool {
     let before = app.session.state();
     let more = land_reads(app);
-    // What landed here is work asked before the moves still in the queue: it is not a step made after them, so Undo still finds them
-    // the last (`cancel_scan_moves`). A step made by the user is made between two of these calls, never inside one.
+    // The queue is in the order asked, so what landed here was asked before every move still in it: the step it made is not one made
+    // after them, and Undo still leaves them first (`cancel_scan_moves`). A step made by the user is made between two of these
+    // calls, never inside one.
     let after = app.session.state();
     if after != before {
         let live = app.reads.job.iter_mut().map(|j| &mut j.asked).chain(app.reads.waiting.iter_mut());
-        for asked in live.filter(|a| a.history == before) {
+        for asked in live {
             asked.history = after;
         }
     }
@@ -2935,6 +2936,8 @@ mod tests {
         app.reads_off_frame = true;
         app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
         app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        // A step of the user's between the asks and the landing: Undo still leaves the move before it takes the landed one.
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
         let depth = app.session.undo_depth();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.session.undo_depth() == depth {
@@ -2946,6 +2949,7 @@ mod tests {
         landed(&mut app, 120);
         let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
         assert_eq!(r.turn, Some(30.0), "only the first landed");
+        assert_eq!(app.session.map().layer(id).unwrap().name, "Renamed", "and the rename is still there to undo after it");
     }
 
     /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every
