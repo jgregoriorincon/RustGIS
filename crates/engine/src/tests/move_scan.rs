@@ -310,3 +310,19 @@ fn a_turned_layer_that_is_not_a_scan_of_a_file_here_is_not_fitted_from_it() {
         assert!(error.contains("a file on this computer"), "keepSource {keep}: {error}");
     }
 }
+
+/// #5932: a turned scan is made again from its file for every move, so one whose file is gone fails a plain move and says what to do.
+#[test]
+fn a_turned_scan_whose_file_is_gone_says_how_out() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 30})).unwrap();
+    let id = s.map().layer_by_name("portrait").unwrap().id;
+    {
+        let rl = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).unwrap();
+        rl.embedded = None;
+        rl.path = Some(std::env::temp_dir().join("rustgis-no-such-scan-5932.jpg").to_string_lossy().into_owned());
+    }
+    let error =
+        s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [11.0, 20.0, 15.0, 22.0], "turn": 30})).expect_err("no file");
+    assert!(error.contains("put the file back, or Undo"), "{error}");
+}

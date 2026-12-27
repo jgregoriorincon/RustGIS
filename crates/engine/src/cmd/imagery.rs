@@ -425,7 +425,10 @@ fn turned_scan(layer: &RasterLayer, bbox: [f64; 4], turn: Option<f64>) -> Result
         let bytes = u64::from(w) * u64::from(h) * held.bands.len() as u64 * 4;
         refuse_unplanned(bytes, 4, "turn")?;
     }
-    let mut source = layer.read_source()?;
+    // A turned scan is made again from its file for every move, so a file that is gone fails a plain move too: say how out.
+    let mut source = layer
+        .read_source()
+        .map_err(|e| format!("{e}: a turned scan is made again from its file each time it is moved, so put the file back, or Undo"))?;
     source.place(bbox).map_err(|e| e.to_string())?;
     match turn {
         Some(turn) => source.turn_scan(bbox, turn, rustgis_data::raster::max_samples()).map_err(|e| e.to_string()),
