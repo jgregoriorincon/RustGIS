@@ -5,6 +5,9 @@ use super::{Band, DataError, GeoTransform, Orientation, Raster, Result, ScanExif
 use crate::loss::{LossCode, Note};
 use rustgis_geom::{Coord, MAX_LAT, lonlat_to_merc, merc_to_lonlat};
 
+/// The output size, in pixels, from which the rows of a turn are made on several threads.
+const PARALLEL_FROM: usize = 1 << 18;
+
 impl Raster {
     /// For a scan made by [`Raster::turn_scan`]: the size, in pixels, of the scan it was turned from (JPEG orientation applied).
     pub fn turned_from(&self) -> Option<(u32, u32)> {
@@ -20,6 +23,11 @@ impl Raster {
     /// The scan is the picture the map draws unturned (columns even in longitude and rows even in latitude, as
     /// [`Raster::place`] lays them), turned on the screen. Looks at Cancel between rows.
     pub fn turn_scan(&self, bbox: [f64; 4], turn: f64, max: usize) -> Result<Raster> {
+        self.turn_scan_on(bbox, turn, max, None)
+    }
+
+    /// [`Raster::turn_scan`] on `threads` threads (`None`: as many as the size and the setting call for): the same picture on any count.
+    fn turn_scan_on(&self, bbox: [f64; 4], turn: f64, max: usize, threads: Option<usize>) -> Result<Raster> {
         let [west, south, east, north] = bbox;
         if self.georeferenced {
             return Err(DataError::Format("only a raster with no coordinates can be turned".into()));
@@ -90,27 +98,72 @@ impl Raster {
         let empty = move |v: f32| v.is_nan() || nodata.is_some_and(|n| f64::from(v) == n);
         // Web Mercator x depends on the column alone: each column's is worked out once, not for every pixel.
         let xs: Vec<f64> = (0..ow).map(|col| lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, hi.y)).x - cx).collect();
-        for row in 0..oh {
-            crate::progress::check()?;
-            // The row's northing: the grid is even in latitude, not in metres.
-            let lat = hi.y - (row as f64 + 0.5) * dlat;
-            let y = lonlat_to_merc(Coord::new(lo.x, lat)).y - cy;
-            for (col, &x) in xs.iter().enumerate() {
-                // Back through the turn (counter-clockwise), then to the scan's columns (even in metres, as longitude is) and
-                // rows (even in latitude: how the unturned scan is laid and drawn).
-                let (u, v) = (x * cos - y * sin, x * sin + y * cos);
-                let lat_there = merc_to_lonlat(Coord::new(cx, cy + v)).y;
-                let (c, r) = ((u + hw) / width_m * fw, (north - lat_there) / (north - south) * fh);
-                if !(0.0..fw).contains(&c) || !(0.0..fh).contains(&r) {
-                    continue;
-                }
-                let dst = row * ow + col;
-                for (o, band) in out.iter_mut().zip(self.bands.iter()) {
-                    if let Some(slot) = o.get_mut(dst) {
-                        *slot = sample(&band.data, w, h, c, r, blend && band.classes.is_empty(), empty);
+        // Rows are independent and each cell is worked out on its own, so any split of the rows gives the same picture.
+        let fill = |row0: usize, slices: &mut [&mut [f32]]| -> Result<()> {
+            for local in 0..slices.first().map_or(0, |s| s.len() / ow) {
+                crate::progress::check()?;
+                let row = row0 + local;
+                // The row's northing: the grid is even in latitude, not in metres.
+                let lat = hi.y - (row as f64 + 0.5) * dlat;
+                let y = lonlat_to_merc(Coord::new(lo.x, lat)).y - cy;
+                for (col, &x) in xs.iter().enumerate() {
+                    // Back through the turn (counter-clockwise), then to the scan's columns (even in metres, as longitude is) and
+                    // rows (even in latitude: how the unturned scan is laid and drawn).
+                    let (u, v) = (x * cos - y * sin, x * sin + y * cos);
+                    let lat_there = merc_to_lonlat(Coord::new(cx, cy + v)).y;
+                    let (c, r) = ((u + hw) / width_m * fw, (north - lat_there) / (north - south) * fh);
+                    if !(0.0..fw).contains(&c) || !(0.0..fh).contains(&r) {
+                        continue;
+                    }
+                    for (slice, band) in slices.iter_mut().zip(self.bands.iter()) {
+                        if let Some(slot) = slice.get_mut(local * ow + col) {
+                            *slot = sample(&band.data, w, h, c, r, blend && band.classes.is_empty(), empty);
+                        }
                     }
                 }
             }
+            Ok(())
+        };
+        // One thread below a size where starting more costs more than it saves, and in the browser (`threads::max` is 1 there).
+        let threads = threads.unwrap_or_else(|| if ow * oh < PARALLEL_FROM { 1 } else { crate::threads::for_items(oh) }).clamp(1, oh);
+        let rows_per = oh.div_ceil(threads);
+        let mut blocks: Vec<(usize, Vec<&mut [f32]>)> = Vec::new();
+        let mut pieces: Vec<_> = out.iter_mut().map(|band| band.chunks_mut(rows_per * ow)).collect();
+        loop {
+            let slices: Vec<&mut [f32]> = pieces.iter_mut().filter_map(Iterator::next).collect();
+            if slices.is_empty() {
+                break;
+            }
+            blocks.push((blocks.len() * rows_per, slices));
+        }
+        let queue = std::sync::Mutex::new(blocks);
+        let failed: std::sync::Mutex<Option<DataError>> = std::sync::Mutex::new(None);
+        let work = || {
+            loop {
+                let Some((row0, mut slices)) = queue.lock().ok().and_then(|mut q| q.pop()) else { return };
+                if let Err(e) = fill(row0, &mut slices) {
+                    if let Ok(mut first) = failed.lock() {
+                        first.get_or_insert(e);
+                    }
+                    return;
+                }
+            }
+        };
+        let probe = crate::progress::current();
+        std::thread::scope(|scope| {
+            // A thread the system refuses costs speed, not the turn: this thread works the same queue.
+            for _ in 1..threads {
+                let probe = probe.clone();
+                let work = &work;
+                let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let _installed = crate::progress::install(probe);
+                    work();
+                });
+            }
+            work();
+        });
+        if let Some(e) = failed.into_inner().ok().flatten() {
+            return Err(e);
         }
         let mut turned = self.clone();
         // The samples are the new ones: the source band's own are not copied to be thrown away.
@@ -348,6 +401,51 @@ mod tests {
         let coarse = scan().turn_scan(BOX, 30.0, 600).unwrap();
         assert_eq!(said(&coarse), 1, "{:?}", coarse.lost.iter().map(|n| &n.text).collect::<Vec<_>>());
         assert!(coarse.width * coarse.height * 2 <= 600, "{}x{}", coarse.width, coarse.height);
+    }
+
+    /// #5932: the turn is the same picture on one thread and on several (every cell's bits), with the empty corners and all.
+    #[test]
+    fn the_turn_is_the_same_picture_on_any_number_of_threads() {
+        let mut big = Raster::new(
+            "page",
+            700,
+            400,
+            vec![(0..700 * 400).map(|i| (i % 251) as f32).collect(), (0..700 * 400).map(|i| (i / 700) as f32).collect()],
+            GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        big.georeferenced = false;
+        big.place(BOX).unwrap();
+        let bits = |r: &Raster| r.bands.iter().map(|b| b.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let one = big.turn_scan_on(BOX, 30.0, MAX * 4, Some(1)).unwrap();
+        assert!(one.width as usize * one.height as usize >= PARALLEL_FROM, "big enough to be split on its own");
+        for threads in [2, 3, 8, 1000] {
+            let many = big.turn_scan_on(BOX, 30.0, MAX * 4, Some(threads)).unwrap();
+            assert_eq!((many.width, many.height), (one.width, one.height), "{threads} threads");
+            assert!(bits(&many) == bits(&one), "{threads} threads: not the same cells");
+        }
+        // As asked for by its own size and the setting, it is the same picture too.
+        assert!(bits(&big.turn_scan(BOX, 30.0, MAX * 4).unwrap()) == bits(&one));
+    }
+
+    /// #5932: Cancel reaches the turn however many threads work on it.
+    #[test]
+    fn a_cancelled_turn_stops_on_every_thread() {
+        struct Stop;
+        impl crate::progress::Probe for Stop {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+        let _installed = crate::progress::install(Some(std::sync::Arc::new(Stop)));
+        assert!(matches!(scan().turn_scan_on(BOX, 30.0, MAX, Some(4)), Err(DataError::Cancelled)));
+        assert!(matches!(scan().turn_scan_on(BOX, 30.0, MAX, Some(1)), Err(DataError::Cancelled)));
     }
 
     /// #5932: a box that turned would pass the map's latitudes is refused, not drawn as one repeated row.
