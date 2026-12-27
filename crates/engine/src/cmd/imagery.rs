@@ -455,7 +455,7 @@ pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
 }
 
 /// The turn on a thread of its own, with Cancel (#5932). A move with no turn copies no pixel and runs where it is called.
-fn move_scan_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+pub(super) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let bbox = scan_box_param(p)?;

@@ -1,7 +1,7 @@
 //! Turning a scan over the map (#5932): a scan laid over a longitude/latitude box is turned about the box's centre, as seen on
 //! the Web Mercator map, and made again as a north-up grid over the bounding box of the turned box.
 
-use super::{Band, DataError, GeoTransform, Orientation, Raster, Result, ScanExif, filled, from_stored, to_stored};
+use super::{Band, BandStats, DataError, GeoTransform, Orientation, Raster, Result, ScanExif, filled, from_stored, to_stored};
 use crate::loss::{LossCode, Note};
 use rustgis_geom::{Coord, MAX_LAT, lonlat_to_merc, merc_to_lonlat};
 
@@ -60,7 +60,8 @@ impl Raster {
         let (hw, hh) = (width_m / 2.0, height_m / 2.0);
         let (half_x, half_y) = ((hw * cos).abs() + (hh * sin).abs(), (hw * sin).abs() + (hh * cos).abs());
         // The output's pixels as large on the map as the scan's, the square root of their area, coarser to fit `max`.
-        let cell0 = ((width_m / w as f64) * (height_m / h as f64)).sqrt();
+        // The finer of the scan's two spacings (they differ for a box whose shape isn't the picture's), so no detail is lost.
+        let cell0 = (width_m / w as f64).min(height_m / h as f64);
         let mut cell = cell0;
         let size = |cell: f64| ((2.0 * half_x / cell).ceil().max(1.0), (2.0 * half_y / cell).ceil().max(1.0));
         let (mut ow, mut oh) = size(cell);
@@ -94,8 +95,8 @@ impl Raster {
         // Values of a colour table, or of a band that names its classes, are codes, not amounts: the nearest pixel's own, as the project's warp takes for one.
         let blend = !matches!(self.color, super::ColorHint::Palette(_));
         // A cell with no value: NaN, or the raster's no-data number.
-        let nodata = self.nodata;
-        let empty = move |v: f32| v.is_nan() || nodata.is_some_and(|n| f64::from(v) == n);
+        // (Compared as the f32 it is stored as, as `Raster::is_valid` does.)
+        let empty = |v: f32| !self.is_valid(v);
         // Web Mercator x depends on the column alone: each column's is worked out once, not for every pixel.
         let xs: Vec<f64> = (0..ow).map(|col| lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, hi.y)).x - cx).collect();
         // Rows are independent and each cell is worked out on its own, so any split of the rows gives the same picture.
@@ -167,14 +168,23 @@ impl Raster {
         }
         let mut turned = self.clone();
         // The samples are the new ones: the source band's own are not copied to be thrown away.
+        let (alpha, opaque) = (self.color.alpha(out.len()), super::alpha_max(&self.data_type));
+        let stats: Vec<BandStats> = out
+            .iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let alpha = alpha.as_ref().filter(|(_, colour)| colour.contains(&i)).and_then(|(a, _)| out.get(*a));
+                BandStats::of_band(data, |v| self.is_valid(v), alpha.map(Vec::as_slice), opaque, None)
+            })
+            .collect();
         turned.bands = out
             .into_iter()
-            .zip(self.bands.iter())
-            .map(|(data, band)| Band {
+            .zip(self.bands.iter().zip(stats))
+            .map(|(data, (band, stats))| Band {
                 data,
                 name: band.name.clone(),
                 rgb_channel: band.rgb_channel,
-                stats: band.stats.clone(),
+                stats,
                 classes: band.classes.clone(),
                 wavelength: band.wavelength,
             })
@@ -461,6 +471,41 @@ mod tests {
         let probe = OnlyHelpersStop { caller: std::thread::current().id(), helper_asked: AtomicBool::new(false) };
         let _installed = crate::progress::install(Some(std::sync::Arc::new(probe)));
         assert!(matches!(scan().turn_scan_on(BOX, 30.0, MAX, Some(4)), Err(DataError::Cancelled)));
+    }
+
+    /// #5932: a scan stretched over a box much taller than wide keeps the finer of its two pixel spacings, so no detail is lost
+    /// while the sample limit has room.
+    #[test]
+    fn a_stretched_scan_keeps_its_finer_spacing() {
+        let tall = [10.0, 0.0, 14.0, 60.0];
+        let mut s = scan();
+        s.place(tall).unwrap();
+        // 40 columns over 4°: the output has at least that many across, as the scan has.
+        let out = s.turn_scan(tall, 1.0, MAX * 40).unwrap();
+        assert!(out.width >= 40, "{} columns across for the scan's 40", out.width);
+        assert!(out.lost.iter().all(|n| n.loss != Some(LossCode::ApproximatedScanTurn)), "nothing was made coarser");
+    }
+
+    /// #5932: a no-data number that doesn't fit an f32 (-9999.1) is compared as the f32 it is stored as.
+    #[test]
+    fn a_no_data_number_is_compared_at_the_stored_precision() {
+        let mut s = scan();
+        s.nodata = Some(-9999.1);
+        let stored = -9999.1_f32;
+        s.bands[0].data = (0..40 * 20).map(|i| if (i % 40) < 20 { stored } else { 100.0 }).collect();
+        let out = s.turn_scan(BOX, 0.0, MAX).unwrap();
+        let odd: Vec<f32> = out.bands[0].data.iter().copied().filter(|v| !(v.is_nan() || (*v - 100.0).abs() < 1e-3)).take(5).collect();
+        assert!(odd.is_empty(), "no value between no-data and 100: {odd:?}");
+    }
+
+    /// #5932: the turned bands' statistics describe the turned cells (their count leaves out the empty ones).
+    #[test]
+    fn the_statistics_are_those_of_the_turned_cells() {
+        let out = scan().turn_scan(BOX, 30.0, MAX).unwrap();
+        for (i, band) in out.bands.iter().enumerate() {
+            let valid = band.data.iter().filter(|v| v.is_finite()).count();
+            assert_eq!(band.stats.count, valid, "band {i}");
+        }
     }
 
     /// #5932: a box that turned would pass the map's latitudes is refused, not drawn as one repeated row.

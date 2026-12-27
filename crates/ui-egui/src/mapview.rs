@@ -4304,10 +4304,16 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             DragKind::GeorefMark { row, map, target: crate::analysispane::georef_drag_target(app) }
         // The scan Move Scan is on for, pressed on (a mark above is grabbed first), is moved or scaled: with the primary button
         // only, as another button's drag (Back, Forward) lays nothing.
-        } else if let Some((layer, grab, start, turn, quad)) =
-            (plain_grab && resp.drag_started_by(egui::PointerButton::Primary) && !touch && !crate::pluginpanel::picks_box(app))
-                .then(|| scan_grab(app, rect, origin))
-                .flatten()
+        } else if let Some((layer, grab, start, turn, quad)) = (matches!(tool, Tool::Explore | Tool::Select)
+            && !middle
+            && !ctrl
+            && resp.drag_started_by(egui::PointerButton::Primary)
+            && !touch
+            && !crate::pluginpanel::picks_box(app))
+        .then(|| scan_grab(app, rect, origin))
+        .flatten()
+        // Shift held before the press is for the handle (it snaps the angle); on the scan's body it is a zoom box as before.
+        .filter(|(_, grab, ..)| !shift || *grab == crate::georefscan::Grab::Turn)
         {
             DragKind::MoveScan {
                 grab,
@@ -9714,6 +9720,30 @@ mod tests {
             h.step();
         }
         assert_eq!(raster(&h).turn, None, "nothing was turned");
+
+        // Shift held before the press still takes the handle (and snaps), not a zoom box. (Esc ended the mode: on again.)
+        crate::analysispane::georef_toggle_move(h.state_mut());
+        let quad = drawn(&h);
+        let (centre, handle) = (quad[0].lerp(quad[2], 0.5), crate::georefscan::turn_handle(quad).unwrap());
+        h.event(egui::Event::PointerMoved(handle));
+        h.event_modifiers(
+            egui::Event::PointerButton { pos: handle, button: primary, pressed: true, modifiers: egui::Modifiers::SHIFT },
+            egui::Modifiers::SHIFT,
+        );
+        h.step();
+        let to = around(centre, 62.0);
+        h.event_modifiers(egui::Event::PointerMoved(to), egui::Modifiers::SHIFT);
+        h.step();
+        assert!(
+            matches!(h.state().map.drag, Some((_, DragKind::MoveScan { grab: crate::georefscan::Grab::Turn, .. }))),
+            "the handle turns the scan with Shift held"
+        );
+        h.event_modifiers(
+            egui::Event::PointerButton { pos: to, button: primary, pressed: false, modifiers: egui::Modifiers::SHIFT },
+            egui::Modifiers::SHIFT,
+        );
+        h.step();
+        land(&mut h, Some(60.0));
     }
 
     /// #5876: only the primary button moves the scan: a drag with another button (Back, Forward) pans as before and never

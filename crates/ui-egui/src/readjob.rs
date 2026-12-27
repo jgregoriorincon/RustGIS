@@ -2620,6 +2620,46 @@ mod tests {
         assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], None), "the move asked last is the one that stands");
     }
 
+    /// #5932: a turn asked while another still runs is made from what that one leaves, so the last angle asked is the one that stands
+    /// (not "the layer changed during the turn").
+    #[test]
+    fn a_second_turn_asked_while_one_runs_stands() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(turn(&app), Some(60.0), "the turn asked last stands");
+    }
+
+    /// #5932: the angle typed is compared with the one asked last while a turn still runs, not the one the scan has now: 30 then 0
+    /// before the first lands ends at 0, and a drag of the scan's body meanwhile keeps the 30 asked.
+    #[test]
+    fn a_turn_typed_while_one_runs_is_compared_with_the_one_asked() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        app.reads_off_frame = true;
+        crate::analysispane::georef_turn_typed(&mut app, "30");
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 30.0, "the turn asked, while it runs");
+        crate::analysispane::georef_turn_typed(&mut app, "0");
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(turn(&app), None, "the 0 typed last stands");
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing asked once the reads are done");
+    }
+
     /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.
     #[test]
     fn going_back_from_a_turn_runs_off_the_frame() {

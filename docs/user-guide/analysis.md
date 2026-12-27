@@ -2988,8 +2988,11 @@ commands described here aren't on the tab or part of the extension, and run whet
   scan about the centre of its box, clockwise as seen on the map (Shift takes the angle to a multiple of 15°); the **Turn
   (°)** field beside the button shows the angle and takes another, applied with Enter (a comma is a decimal point). A
   turned scan is made again from its file each time, never from an earlier turn, so turning it by 30° and then by 0° leaves
-  it as it was; the corners that the turn leaves empty are transparent, and a large scan is made at a coarser cell, not
-  refused, when its turned picture would pass the size limit. It is made on a thread of its own and Cancel stops it. The
+  it as it was; the corners that the turn leaves empty are transparent. A large scan whose turned picture would pass the
+  size limit is made at a coarser cell, and says so (`approximated.scan-turn`); one whose pixels can't be held with the
+  memory free now (the file's, the scan's and the turned ones together) is refused, with a way out: close other layers or
+  crop the file first. It is made on a thread of its own, on several threads for a large one, and Cancel stops it. A turn
+  or a move asked while another is being made waits for it and goes on from what it leaves. The
   command is `raster.moveScan` with `"turn"`: degrees clockwise about the centre of the box, any number, kept from 0 up to
   360 (a missing `turn`, or a whole number of turns, is no turn); the box in the project stays the unturned one, and the
   project saves the angle and makes the pixels again as it opens. It needs the scan's file, on this computer or held in

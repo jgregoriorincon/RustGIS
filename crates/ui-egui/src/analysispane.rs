@@ -131,6 +131,9 @@ pub struct Workflow {
     georef_move: Option<(u64, u64)>,
     /// What is typed in the Turn field of Move Scan and not yet applied (#5932); `None` shows the scan's own turn.
     georef_turn: Option<String>,
+    /// The turn last asked of the scan (its layer, the session's revision when it was asked, the degrees) while it is made in the
+    /// background: until it lands the scan still has its old turn, and a typed angle or a drag is worked out from this one (#5932).
+    georef_turn_asked: Option<(u32, u64, f64)>,
     /// The row the pointer is over in the table, and the row of the mark it is over on the map, as of the last frame (#5794).
     georef_hover_row: Option<usize>,
     georef_hover_mark: Option<usize>,
@@ -1349,7 +1352,17 @@ pub(crate) fn georef_scan_movable(app: &RustGisApp) -> Option<(u32, (u64, u64), 
 
 /// The degrees clockwise the section's scan is turned about the centre of its box (#5932), 0 for none.
 pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
-    georef_active_raster(app).and_then(|l| l.raster.as_ref()).and_then(|r| r.turn).unwrap_or(0.0)
+    let layer = georef_active_raster(app);
+    // A turn asked and still being made is the scan's turn for what comes next; once a read lands (the revision moves) or none
+    // is under way, it is the one the scan has.
+    if let (Some((asked_layer, revision, turn)), Some(layer)) = (app.workflow.georef_turn_asked, layer)
+        && layer.id == asked_layer
+        && revision == app.session.revision
+        && crate::readjob::busy(app)
+    {
+        return turn;
+    }
+    layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.turn).unwrap_or(0.0)
 }
 
 /// Whether the view lets a scan be moved by hand: the Web Mercator map, facing north and looking straight down, with the Explore tool
@@ -1414,6 +1427,7 @@ pub(crate) fn georef_move_scan_to(app: &mut RustGisApp, layer: u32, bbox: [f64; 
         p["turn"] = json!(turn);
     }
     app.workflow.error = app.run("raster.moveScan", p).err();
+    app.workflow.georef_turn_asked = app.workflow.error.is_none().then_some((layer, app.session.revision, turn));
 }
 
 /// The scan Move Scan is on for turned by what was typed, in degrees clockwise (#5932): the box stays. A comma is a decimal point.
@@ -1424,6 +1438,7 @@ pub(crate) fn georef_turn_typed(app: &mut RustGisApp, text: &str) {
         Ok(turn) if turn.is_finite() => {
             // Kept from 0 up to 360, as the scan keeps it: 370 is 10 and -90 is 270.
             let turn = turn.rem_euclid(360.0);
+            app.workflow.error = None;
             if turn != georef_scan_turn(app) {
                 georef_move_scan_to(app, layer, bbox, turn);
             }
@@ -6102,6 +6117,11 @@ mod tests {
             assert!(app.workflow.error.is_some(), "{bad:?}");
             assert_eq!(app.session.revision, revision, "{bad:?}: nothing was done");
         }
+        // A number typed after what wasn't one takes the error off, even when it asks for the turn the scan has.
+        georef_turn_typed(&mut app, "x");
+        assert!(app.workflow.error.is_some());
+        georef_turn_typed(&mut app, "0");
+        assert_eq!(app.workflow.error, None);
         // The turn the scan has already (none is 0, and 360 is none) writes nothing.
         for same in ["0", " 0 ", "360", "-720", "0,0"] {
             app.workflow.error = None;
