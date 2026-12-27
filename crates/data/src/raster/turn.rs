@@ -548,7 +548,7 @@ mod tests {
             for turn in [0.0, 33.0, 90.0] {
                 let out = r.turn_scan(bbox, turn, MAX).unwrap_or_else(|e| panic!("{w}x{h} {bbox:?} {turn}: {e}"));
                 assert!(out.width >= 1 && out.height >= 1, "{w}x{h} {bbox:?} {turn}");
-                assert!(out.bands[0].data.iter().any(|v| *v == 1.0), "{w}x{h} {bbox:?} {turn}: some pixel has its value");
+                assert!(out.bands[0].data.contains(&1.0), "{w}x{h} {bbox:?} {turn}: some pixel has its value");
             }
         }
     }
