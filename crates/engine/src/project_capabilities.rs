@@ -3908,7 +3908,8 @@ fn scan_fit(layer: &Layer) -> bool {
 
 /// An older reader would draw the scan unturned, in its box, and save it so (#5932).
 fn scan_turn(layer: &Layer) -> bool {
-    layer.raster.as_ref().is_some_and(|r| r.turn.is_some())
+    // A turn of nothing (0, a whole number of turns) is no turn, as `command_turns_scan` reads it.
+    layer.raster.as_ref().is_some_and(|r| r.turn.is_some_and(|t| !matches!(t.rem_euclid(360.0), 0.0 | 360.0)))
 }
 
 /// An older reader would draw the stored JPEG pixels in a box chosen for the turned ones.
