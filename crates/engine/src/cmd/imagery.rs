@@ -395,7 +395,7 @@ fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
 
 /// The angle `raster.moveScan` turns by: degrees clockwise, any finite number, kept from 0 up to 360. No turn (absent, null or
 /// a whole number of turns) is `None`, the move that copies no pixel.
-fn turn_param(p: &Value) -> Result<Option<f64>, String> {
+pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
     let turn = match p.get("turn") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Number(n)) => n.as_f64().filter(|t| t.is_finite()),
@@ -434,7 +434,7 @@ fn move_scan_key(p: &Value) -> String {
 }
 
 /// Whether the move turns pixels: the scan is to be turned, or is turned now and goes back to the file's.
-fn moves_pixels(rl: &RasterLayer, turn: Option<f64>) -> bool {
+pub(crate) fn moves_pixels(rl: &RasterLayer, turn: Option<f64>) -> bool {
     turn.is_some() || rl.turn.is_some()
 }
 
