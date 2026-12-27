@@ -340,6 +340,20 @@ fn points_without_a_transform_on_a_turned_scan_start_no_work() {
     assert!(s.run("raster.georeference", &p).expect_err("and by the command").contains("is turned"));
 }
 
+/// #5932: a scan whose pixels aren't loaded is not turned: the command refuses it, and no read is started for it (the plan of the
+/// file's read comes from the pixels it holds).
+#[test]
+fn a_scan_with_no_pixels_loaded_is_not_turned() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0]})).unwrap();
+    let id = s.map().layer_by_name("portrait").unwrap().id;
+    s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).unwrap().data = None;
+    let turn = json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 30});
+    assert!(crate::cmd::imagery::move_scan_ahead(&s, &turn).unwrap().is_none(), "no read is made ahead");
+    let error = s.run("raster.moveScan", &turn).expect_err("no pixels, no turn");
+    assert!(error.contains("pixels aren't loaded"), "{error}");
+}
+
 /// #5932: a turned scan is made again from its file for every move, so one whose file is gone fails a plain move and says what to do.
 #[test]
 fn a_turned_scan_whose_file_is_gone_says_how_out() {

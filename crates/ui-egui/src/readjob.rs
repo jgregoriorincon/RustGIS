@@ -101,6 +101,12 @@ impl Reads {
             self.cancelled.append(&mut self.waiting);
         }
     }
+    /// What waits behind the run and will still run: not what the status bar's Cancel, pressed while it ran, leaves when it stops
+    /// (`land` does that), whose results are no longer where the scan will be.
+    fn waiting_live(&self) -> impl Iterator<Item = &Asked> {
+        let dropped = self.job.as_ref().is_some_and(|j| j.cancel_waiting && j.control.is_cancelled());
+        self.waiting.iter().filter(move |_| !dropped)
+    }
     /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
     /// pane asked, none of a task or another layer): they were asked of the scan as it was, and landing after the step went back
     /// would put the turn on top of the undone state (#5932). Redo leaves them alone. Whether anything was left: such a move has no
@@ -108,7 +114,7 @@ impl Reads {
     pub(crate) fn cancel_scan_moves(&mut self, layer: u64) -> bool {
         let belongs = |a: &Asked| a.command == "raster.moveScan" && a.relay.is_none() && a.then.is_none() && a.layer == Some(layer);
         let any = self.job.as_ref().is_some_and(|j| j.gone.is_none() && !j.control.is_cancelled() && belongs(&j.asked))
-            || self.waiting.iter().any(belongs);
+            || self.waiting_live().any(belongs);
         if any {
             self.cancel_where(belongs);
         }
@@ -781,7 +787,7 @@ pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4
         .iter()
         .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
-        .chain(app.reads.waiting.iter())
+        .chain(app.reads.waiting_live())
         .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance));
     last_move_asked(own, asked.map(|a| &a.params))
 }
@@ -2894,6 +2900,26 @@ mod tests {
         // And what else it refuses: a west past its east.
         assert_eq!(last_move_asked(0.0, [&good, &json!({"extent": [5.0, 1.0, 1.0, 5.0]})]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
         assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
+    }
+
+    /// #5932: the status bar's Cancel leaves the moves waiting behind the one it stops, so they are no longer where the scan will be:
+    /// an angle typed after it is not compared with one that is being dropped.
+    #[test]
+    fn a_move_dropped_by_the_status_bars_cancel_is_not_pending() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 60.0)), "both are asked");
+        app.reads.cancel_for_tests();
+        assert_eq!(pending_scan_move(&app, id), None, "the one running and the one waiting are both left");
+        // What is asked after the Cancel is not dropped with them.
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 45})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([1.0, 1.0, 5.0, 5.0], 45.0)));
     }
 
     /// #5932: going back from a turn (`turn: 0`) reads the file again, so it runs off the frame too.

@@ -417,12 +417,12 @@ fn turned_scan(layer: &RasterLayer, bbox: [f64; 4], turn: Option<f64>) -> Result
     }
     // The layer's pixels, the file's beside them and a turned copy at once. The copy is never over the sample limit (`max_samples`:
     // a turn that would need more is made with larger pixels and says so), so only the file's read is planned here.
-    if let Some(held) = layer.data.as_ref().map(|d| d.preview_ok("sizing the turned scan")) {
-        // The file is read whole, whatever size the picture now held is (a turned one is the size of its bounding box).
-        let (w, h) = held.turned_from().unwrap_or((held.width, held.height));
-        let bytes = u64::from(w) * u64::from(h) * held.bands.len() as u64 * 4;
-        refuse_unplanned(bytes, 4, "turn")?;
-    }
+    // The pixels it holds give the file's size: with none held there is nothing to plan the file's read from, so none is made.
+    let held = layer.data.as_ref().ok_or("its pixels aren't loaded")?.preview_ok("sizing the turned scan");
+    // The file is read whole, whatever size the picture now held is (a turned one is the size of its bounding box).
+    let (w, h) = held.turned_from().unwrap_or((held.width, held.height));
+    let bytes = u64::from(w) * u64::from(h) * held.bands.len() as u64 * 4;
+    refuse_unplanned(bytes, 4, "turn")?;
     // A turned scan is made again from its file for every move, so a file that is gone fails a plain move too: say how out.
     let mut source = layer
         .read_source()
@@ -457,7 +457,7 @@ pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
 }
 
 /// The turn on a thread of its own, with Cancel (#5932). A move of a scan that is not turned and is not to be copies no pixel and runs where it is called.
-pub(super) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+pub(crate) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let bbox = scan_box_param(p)?;
