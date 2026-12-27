@@ -1396,6 +1396,12 @@ pub(crate) fn georef_move_active(app: &RustGisApp) -> Option<(u32, [f64; 4])> {
     (shown && now == key && app.workflow.pick.is_none() && georef_move_view_ok(app)).then_some((id, bbox))
 }
 
+/// Whether the scan is still as a drag of it began: the box and the turn it started from, as the queue or the scan has them now. A
+/// move cancelled or failed while the pointer was down changes them, and the drag is dropped, not sent on top of that (#5932).
+pub(crate) fn georef_drag_base_holds(app: &RustGisApp, start: [f64; 4], turn: f64) -> bool {
+    georef_move_active(app).is_some_and(|(_, bbox)| bbox == start) && georef_scan_turn(app) == turn
+}
+
 /// Ends the toggle when what it needs no longer holds: another layer or section, the pane closed, a pick started, the scan
 /// fitted or gone.
 pub(crate) fn georef_move_settle(app: &mut RustGisApp) {

@@ -88,7 +88,7 @@ pub struct RasterLayer {
     pub placement: Option<[f64; 4]>,
     /// For a scan with a `placement`: the degrees clockwise, as seen on the map, it is turned about the centre of that box
     /// (#5932). The box stays the unturned one; the pixels are the file's, turned and laid over it again as the project opens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "stored_turn")]
     pub turn: Option<f64>,
     /// The scan was laid out with its JPEG orientation applied. Older projects placed
     /// the stored pixels, even when a mirror or square turn left the size unchanged.
@@ -3291,6 +3291,13 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
     let (applied, counts) = raster.to_physical_counted();
     raster.lost.extend(applied.into_iter().map(rustgis_data::loss::Note::plain));
     counts
+}
+
+/// A turn read from a project file is hostile input: kept from 0 up to 360, and none for a whole round (0, 360, -720, a tiny
+/// negative number that rounds to 360) or a number that isn't one, as the command and the Move Scan field read it (#5932).
+fn stored_turn<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let turn = <Option<f64> as serde::Deserialize>::deserialize(d)?.filter(|t| t.is_finite()).map(|t| t.rem_euclid(360.0));
+    Ok(turn.filter(|t| *t != 0.0 && *t < 360.0))
 }
 
 /// Reapplies a scan's placement to pixels read again, without copying their bands.
@@ -9412,5 +9419,28 @@ mod tests {
             let opened = super::placed(r, placement).unwrap();
             assert_eq!(opened.turned_from(), None, "{turn}");
         }
+    }
+
+    /// #5932: a turn a project file holds is read as the angle it means: a whole round is no turn, so the scan isn't left
+    /// half-turned (nothing to pick or mark on it), and an angle outside 0-360 is brought in.
+    #[test]
+    fn a_stored_turn_is_read_as_its_angle() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.25, pixel_height: -0.25 };
+        let r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut layer = RasterLayer::from_path(r, "page.tif");
+        layer.placement = Some([0.0, 0.0, 1.0, 1.0]);
+        let saved = serde_json::to_value(&layer).unwrap();
+        let read = |turn: &str| -> Option<f64> {
+            let mut value = saved.clone();
+            value["turn"] = serde_json::from_str(turn).unwrap();
+            serde_json::from_value::<RasterLayer>(value).unwrap().turn
+        };
+        for none in ["0", "360", "-720", "-1e-16", "null"] {
+            assert_eq!(read(none), None, "{none}");
+        }
+        assert_eq!(read("400"), Some(40.0));
+        assert_eq!(read("-90"), Some(270.0));
+        assert!(read("1e300").is_none_or(|t| (0.0..360.0).contains(&t)), "finite and within a round");
     }
 }

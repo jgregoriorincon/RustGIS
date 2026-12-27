@@ -99,6 +99,8 @@ impl Raster {
             return Err(DataError::Format("the scan's location couldn't be worked out".into()));
         }
         let mut out: Vec<Vec<f32>> = (0..bands).map(|_| filled(ow, oh, f32::NAN)).collect::<Result<_>>()?;
+        // One step for each row made, on any thread: the status bar counts them.
+        crate::progress::begin(oh);
         let (fw, fh) = (w as f64, h as f64);
         // Values of a colour table, or of a band that names its classes, are codes, not amounts: the nearest pixel's own, as the project's warp takes for one.
         let blend = !matches!(self.color, super::ColorHint::Palette(_));
@@ -110,7 +112,7 @@ impl Raster {
         // Rows are independent and each cell is worked out on its own, so any split of the rows gives the same picture.
         let fill = |row0: usize, slices: &mut [&mut [f32]]| -> Result<()> {
             for local in 0..slices.first().map_or(0, |s| s.len() / ow) {
-                crate::progress::check()?;
+                crate::progress::step(1)?;
                 let row = row0 + local;
                 // The row's northing: the grid is even in latitude, not in metres.
                 let lat = hi.y - (row as f64 + 0.5) * dlat;
@@ -509,6 +511,46 @@ mod tests {
         let top = t.origin_y;
         let row_m = lonlat_to_merc(Coord::new(0.0, top)).y - lonlat_to_merc(Coord::new(0.0, top + t.pixel_height)).y;
         assert!(row_m <= cell0 * (1.0 + 1e-6), "the tallest row is {row_m:.0} m, the scan's cell {cell0:.0} m");
+    }
+
+    /// #5932: a turn counts its rows for the progress (a status bar shows how far it is), on any number of threads.
+    #[test]
+    fn a_turn_counts_its_rows() {
+        use std::sync::atomic::Ordering;
+        for threads in [1, 3] {
+            let probe = std::sync::Arc::new(crate::progress::tests::Counted::default());
+            let out = {
+                let _installed = crate::progress::install(Some(probe.clone()));
+                scan().turn_scan_on(BOX, 30.0, MAX, Some(threads)).unwrap()
+            };
+            let (done, total) = (probe.done.load(Ordering::Relaxed), probe.total.load(Ordering::Relaxed));
+            assert_eq!((done, total), (u64::from(out.height), u64::from(out.height)), "{threads} threads");
+        }
+    }
+
+    /// #5932: the smallest scans and boxes over the map's edges turn without a panic or an empty picture: one pixel, one row, a box
+    /// across the antimeridian or out to the longitude limit.
+    #[test]
+    fn a_tiny_scan_and_a_box_at_the_edges_turn() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        for (w, h, bbox) in [
+            (1_u32, 1_u32, BOX),
+            (7, 1, BOX),
+            (1, 7, BOX),
+            (4, 4, [170.0, 10.0, 190.0, 20.0]),
+            (4, 4, [700.0, 10.0, 720.0, 20.0]),
+            (4, 4, [-720.0, -20.0, -700.0, -10.0]),
+        ] {
+            let n = (w * h) as usize;
+            let mut r = Raster::new("page", w, h, vec![vec![1.0; n]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            r.georeferenced = false;
+            r.place(bbox).unwrap();
+            for turn in [0.0, 33.0, 90.0] {
+                let out = r.turn_scan(bbox, turn, MAX).unwrap_or_else(|e| panic!("{w}x{h} {bbox:?} {turn}: {e}"));
+                assert!(out.width >= 1 && out.height >= 1, "{w}x{h} {bbox:?} {turn}");
+                assert!(out.bands[0].data.iter().any(|v| *v == 1.0), "{w}x{h} {bbox:?} {turn}: some pixel has its value");
+            }
+        }
     }
 
     /// #5932: a no-data number that doesn't fit an f32 (-9999.1) is compared as the f32 it is stored as.

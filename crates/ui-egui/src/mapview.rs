@@ -4576,7 +4576,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         // egui ends a drag on Esc with the button still down: that is a cancel, not a drop.
         let released = resp.drag_stopped_by(egui::PointerButton::Primary) && !ui.input(|i| i.pointer.primary_down());
         let snap = ui.input(|i| i.modifiers.shift);
-        if let Some(now) = at.filter(|_| released)
+        if let Some(now) = at.filter(|_| released && crate::analysispane::georef_drag_base_holds(app, start, turn))
             && let Some((made, turn_now)) = crate::georefscan::dragged(grab, quad, turn, from, now, snap)
         {
             // The box is the one the corners make with the turn taken off.
