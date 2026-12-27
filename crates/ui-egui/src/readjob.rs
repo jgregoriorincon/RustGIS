@@ -2922,6 +2922,22 @@ mod tests {
         assert_eq!(pending_scan_move(&app, id), Some(([1.0, 1.0, 5.0, 5.0], 45.0)));
     }
 
+    /// #5932: a move of a scan that is not turned and is not to be copies no pixel, so it is applied where it is asked (no worker,
+    /// which the OS may refuse) even though the window always sends `turn`.
+    #[test]
+    fn a_plain_move_with_a_zero_turn_is_not_sent_to_a_worker() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 0})).unwrap();
+        assert!(!busy(&app), "nothing was queued");
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([1.0, 1.0, 5.0, 5.0], None), "applied at once");
+    }
+
     /// #5932: going back from a turn (`turn: 0`) reads the file again, so it runs off the frame too.
     #[test]
     fn going_back_from_a_turn_runs_off_the_frame() {
