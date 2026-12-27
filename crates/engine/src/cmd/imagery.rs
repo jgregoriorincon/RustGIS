@@ -404,12 +404,7 @@ pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
     Ok(Some(turn_degrees(turn.ok_or("turn is a number of degrees clockwise")?)).filter(|t| *t != 0.0))
 }
 
-/// An angle kept from 0 up to 360 (370 is 10, -90 is 270). `rem_euclid` of a tiny negative number is 360 after rounding, which is
-/// no turn, so it is 0 here: whoever compares an angle with the scan's turn uses this, as the command does.
-pub fn turn_degrees(degrees: f64) -> f64 {
-    let turn = degrees.rem_euclid(360.0);
-    if turn < 360.0 { turn } else { 0.0 }
-}
+pub use rustgis_map::raster::turn_degrees;
 
 /// The pixels of a scan laid over `bbox` and turned by `turn`, made from its file (`layer.read_source`), never from an earlier
 /// turn: the same scan turned twice by the same angle is the same pixels. Slow with the size of the scan: run off the window.
@@ -1117,6 +1112,14 @@ fn warp_plan(
     } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
         // A fit with no keepSource of a fitted or turned scan (a new layer, or the layer's own raster replaced) is made from its
         // file, not from the pixels of its fit or turn.
+        // A turn is only stored for a scan read from a file here or held in the project: one in a hand-edited project that isn't
+        // is not read, as a keepSource's file isn't.
+        if raster.turn.is_some() && !raster.is_keepable_scan() {
+            return Err(format!(
+                "{}: it is turned but is not a scan read from a file on this computer or held in the project: it is not fitted from its file",
+                raster_name(s.map(), p)?
+            ));
+        }
         if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }

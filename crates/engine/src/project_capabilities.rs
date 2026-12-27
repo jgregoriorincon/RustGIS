@@ -1433,7 +1433,7 @@ fn command_turns_scan(id: &str, params: &Value) -> bool {
     match id {
         // A turn of nothing (0, a whole number of turns) turns nothing: an older reader lays it the same.
         "raster.moveScan" => {
-            params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| !matches!(d.rem_euclid(360.0), 0.0 | 360.0)))
+            params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| rustgis_map::raster::turn_degrees(d) != 0.0))
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_turns_scan)),
         _ => false,
@@ -3909,7 +3909,7 @@ fn scan_fit(layer: &Layer) -> bool {
 /// An older reader would draw the scan unturned, in its box, and save it so (#5932).
 fn scan_turn(layer: &Layer) -> bool {
     // A turn of nothing (0, a whole number of turns) is no turn, as `command_turns_scan` reads it.
-    layer.raster.as_ref().is_some_and(|r| r.turn.is_some_and(|t| !matches!(t.rem_euclid(360.0), 0.0 | 360.0)))
+    layer.raster.as_ref().is_some_and(|r| r.turn.is_some_and(|t| rustgis_map::raster::turn_degrees(t) != 0.0))
 }
 
 /// An older reader would draw the stored JPEG pixels in a box chosen for the turned ones.

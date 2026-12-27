@@ -3293,11 +3293,19 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
     counts
 }
 
+/// An angle kept from 0 up to 360 (370 is 10, -90 is 270). `rem_euclid` of a tiny negative number is 360 after rounding, which is
+/// no turn, so it is 0 here, as is a number that isn't one. The one place a scan's turn is normalised: the command, the saved file,
+/// the open-time turn, the capability checks and the Move Scan field all read an angle through it, so a whole round is no turn for
+/// every one of them (#5932).
+pub fn turn_degrees(degrees: f64) -> f64 {
+    let turn = degrees.rem_euclid(360.0);
+    if turn < 360.0 { turn } else { 0.0 }
+}
+
 /// A turn read from a project file is hostile input: kept from 0 up to 360, and none for a whole round (0, 360, -720, a tiny
 /// negative number that rounds to 360) or a number that isn't one, as the command and the Move Scan field read it (#5932).
 fn stored_turn<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    let turn = <Option<f64> as serde::Deserialize>::deserialize(d)?.filter(|t| t.is_finite()).map(|t| t.rem_euclid(360.0));
-    Ok(turn.filter(|t| *t != 0.0 && *t < 360.0))
+    Ok(<Option<f64> as serde::Deserialize>::deserialize(d)?.map(turn_degrees).filter(|t| *t != 0.0))
 }
 
 /// Reapplies a scan's placement to pixels read again, without copying their bands.
@@ -3314,9 +3322,7 @@ fn placed(raster: Raster, placement: Option<ScanPlacement>) -> rustgis_data::Res
             let laid = raster.into_saved_scan(bbox, exif)?;
             let laid = match turn {
                 // A whole round is no turn, as the command and the capability read it.
-                Some(turn) if !matches!(turn.rem_euclid(360.0), 0.0 | 360.0) => {
-                    laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?
-                }
+                Some(turn) if turn_degrees(turn) != 0.0 => laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?,
                 _ => laid,
             };
             match georef {

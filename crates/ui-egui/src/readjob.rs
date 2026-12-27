@@ -101,10 +101,17 @@ impl Reads {
             self.cancelled.append(&mut self.waiting);
         }
     }
-    /// Undo and Redo leave the Move Scans still under way or waiting: they were asked of a scan as it was, and landing after the
-    /// step went back would put the turn on top of the undone state (#5932).
-    pub(crate) fn cancel_scan_moves(&mut self) {
-        self.cancel_where(|a| a.command == "raster.moveScan" && a.relay.is_none());
+    /// Undo and Redo of the scan Move Scan is on leave its Move Scans still under way or waiting (those the pane asked, none of a
+    /// task or another layer): they were asked of the scan as it was, and landing after the step went back would put the turn on
+    /// top of the undone state (#5932). Whether anything was left: such a move has no Undo step yet, so leaving it is the undo.
+    pub(crate) fn cancel_scan_moves(&mut self, layer: u64) -> bool {
+        let belongs = |a: &Asked| a.command == "raster.moveScan" && a.relay.is_none() && a.then.is_none() && a.layer == Some(layer);
+        let any = self.job.as_ref().is_some_and(|j| j.gone.is_none() && !j.control.is_cancelled() && belongs(&j.asked))
+            || self.waiting.iter().any(belongs);
+        if any {
+            self.cancel_where(belongs);
+        }
+        any
     }
     fn cancel_where(&mut self, belongs: impl Fn(&Asked) -> bool) {
         if let Some(job) = &mut self.job
@@ -758,21 +765,16 @@ pub(crate) fn busy(app: &RustGisApp) -> bool {
 /// next move are worked out from this one (#5932). `None` when no move of that layer is in the queue, so the scan's own are the
 /// ones. One that was cancelled or whose project went counts for nothing.
 pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
+    // By the layer's instance, as the queue holds it: the name or id a script asked with is the same layer, and another map's is not.
+    let instance = app.session.map().layer(layer).map(|l| l.instance_id());
+    instance?;
     app.reads
         .job
         .iter()
         .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
         .chain(app.reads.waiting.iter())
-        .rfind(|a| {
-            // The layer is named by its id, or by its name (the Assistant and scripts do).
-            a.command == "raster.moveScan"
-                && match a.params.get("layer") {
-                    Some(Value::Number(n)) => n.as_u64() == Some(u64::from(layer)),
-                    Some(Value::String(name)) => app.session.map().layer(layer).is_some_and(|l| l.name == *name),
-                    _ => false,
-                }
-        })
+        .rfind(|a| a.command == "raster.moveScan" && a.layer == instance)
         .and_then(|a| {
             let extent: Vec<f64> = a.params.get("extent")?.as_array()?.iter().filter_map(Value::as_f64).collect();
             let turn = a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
@@ -2749,7 +2751,8 @@ mod tests {
         assert!(!crate::analysispane::georef_drag_base_holds(&app, start, turn), "cancelled: what the drag began on is gone");
     }
 
-    /// #5932: Undo while a Move Scan is under way or waits leaves it: the turn does not land on top of the undone state.
+    /// #5932: Undo while a Move Scan of the scan the pane is on is under way or waits leaves it, and is that undo: the turn does not
+    /// land on top of the undone state, and the step before it is not undone with it. Another Undo, with nothing pending, undoes it.
     #[test]
     fn undo_leaves_a_move_scan_still_under_way() {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -2758,6 +2761,8 @@ mod tests {
         let id = added["layer"].as_u64().unwrap() as u32;
         app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
         app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
         let state = |app: &RustGisApp| {
             let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
             (r.placement.unwrap(), r.turn)
@@ -2765,10 +2770,14 @@ mod tests {
         app.reads_off_frame = true;
         app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0], "turn": 30})).unwrap();
         app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 30})).unwrap();
+        let depth = app.session.undo_depth();
         app.run("edit.undo", Value::Null).unwrap();
         landed(&mut app, 120);
-        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "neither turn landed over the undone state");
+        assert_eq!(state(&app), ([0.0, 0.0, 3.0, 3.0], None), "neither turn landed, and the step before them stands");
+        assert_eq!(app.session.undo_depth(), depth, "the cancel was the undo: no step went back");
         assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing is pending any more");
+        app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "with nothing pending, Undo undoes the step before");
     }
 
     /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.

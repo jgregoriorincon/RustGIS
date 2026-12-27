@@ -3389,9 +3389,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             app.workflow.georef_turn = Some(text.clone());
                         }
                         if field.lost_focus() {
-                            let typed = app.workflow.georef_turn.take();
-                            if let Some(typed) = typed.filter(|_| ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                                georef_turn_typed(app, &typed);
+                            // Enter applies the angle typed and Esc drops it; a click away keeps it in the field until one of them.
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                if let Some(typed) = app.workflow.georef_turn.take() {
+                                    georef_turn_typed(app, &typed);
+                                }
+                            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                app.workflow.georef_turn = None;
                             }
                         }
                     } else {

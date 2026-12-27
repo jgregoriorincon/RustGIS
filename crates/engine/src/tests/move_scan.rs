@@ -286,3 +286,27 @@ fn a_move_back_from_a_turn_is_one_that_makes_pixels() {
     assert!(crate::cmd::imagery::move_scan_makes_pixels(&s, &plain), "back from a turn it reads the file");
     assert!(!crate::cmd::imagery::move_scan_makes_pixels(&s, &json!({"layer": "nowhere", "extent": [0.0, 0.0, 1.0, 1.0]})));
 }
+
+/// #5932: a layer holding a turn that is not a scan a fit can start again from (a hand-edited project: a web address for its file)
+/// is not fitted from that file, with or without `keepSource`.
+#[test]
+fn a_turned_layer_that_is_not_a_scan_of_a_file_here_is_not_fitted_from_it() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0]})).unwrap();
+    let id = s.map().layer_by_name("portrait").unwrap().id;
+    {
+        let rl = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).unwrap();
+        rl.embedded = None;
+        rl.path = Some("https://example.com/portrait.jpg".into());
+        rl.turn = Some(30.0);
+    }
+    let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+    for keep in [false, true] {
+        let mut p = json!({"layer": "portrait", "transform": "affine", "points": points});
+        if keep {
+            p["keepSource"] = json!(true);
+        }
+        let error = s.run("raster.georeference", &p).expect_err("not fitted from a web address");
+        assert!(error.contains("a file on this computer"), "keepSource {keep}: {error}");
+    }
+}

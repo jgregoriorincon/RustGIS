@@ -5396,11 +5396,16 @@ impl RustGisApp {
 
     /// Runs a command by id: `ui.*` here, everything else in the engine.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        let started = self.holds.start();
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(id, "edit.undo" | "edit.redo") {
-            self.reads.cancel_scan_moves();
+        if matches!(id, "edit.undo" | "edit.redo")
+            && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
+            && self.reads.cancel_scan_moves(layer)
+            && id == "edit.undo"
+        {
+            // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was left).
+            return Ok(json!({"cancelled": "raster.moveScan"}));
         }
+        let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
         if let Some(text) = self.holds.finish(started, || i18n::fmt_raw("command {id}", &[("id", id)])) {
             self.say_hold(&text);
