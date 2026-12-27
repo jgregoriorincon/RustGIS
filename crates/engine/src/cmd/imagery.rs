@@ -410,6 +410,10 @@ pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
 /// turn: the same scan turned twice by the same angle is the same pixels. Slow with the size of the scan: run off the window.
 fn turned_scan(layer: &RasterLayer, bbox: [f64; 4], turn: Option<f64>) -> Result<Raster, String> {
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    // A picture read reduced is refused for its size, with the way out the guide names, before the check of where it came from.
+    if layer.data.as_ref().is_some_and(|d| d.whole().is_none()) {
+        return Err("a picture too large to read whole (read at reduced size) can't be turned: crop the file first".into());
+    }
     if !layer.is_keepable_scan() {
         return Err("only a scan read from a file on this computer or held in the project is turned: it is made from its file".into());
     }
