@@ -432,20 +432,35 @@ mod tests {
         assert!(bits(&big.turn_scan(BOX, 30.0, MAX * 4).unwrap()) == bits(&one));
     }
 
-    /// #5932: Cancel reaches the turn however many threads work on it.
+    /// #5932: Cancel reaches a helper thread of the turn: the calling thread's own checks say "go on" (and wait for a helper to
+    /// have asked), and only a helper says "stop", so the turn stops only if the helper holds the caller's probe.
     #[test]
-    fn a_cancelled_turn_stops_on_every_thread() {
-        struct Stop;
-        impl crate::progress::Probe for Stop {
+    fn a_cancelled_turn_stops_on_a_helper_thread() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct OnlyHelpersStop {
+            caller: std::thread::ThreadId,
+            helper_asked: AtomicBool,
+        }
+        impl crate::progress::Probe for OnlyHelpersStop {
             fn cancelled(&self) -> bool {
-                true
+                if std::thread::current().id() == self.caller {
+                    // Not before a helper has asked (at most two seconds, so a helper that never does fails the test, not hangs it).
+                    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while !self.helper_asked.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+                        std::thread::yield_now();
+                    }
+                    false
+                } else {
+                    self.helper_asked.store(true, Ordering::SeqCst);
+                    true
+                }
             }
             fn begin(&self, _: u64) {}
             fn advance(&self, _: u64) {}
         }
-        let _installed = crate::progress::install(Some(std::sync::Arc::new(Stop)));
+        let probe = OnlyHelpersStop { caller: std::thread::current().id(), helper_asked: AtomicBool::new(false) };
+        let _installed = crate::progress::install(Some(std::sync::Arc::new(probe)));
         assert!(matches!(scan().turn_scan_on(BOX, 30.0, MAX, Some(4)), Err(DataError::Cancelled)));
-        assert!(matches!(scan().turn_scan_on(BOX, 30.0, MAX, Some(1)), Err(DataError::Cancelled)));
     }
 
     /// #5932: a box that turned would pass the map's latitudes is refused, not drawn as one repeated row.
