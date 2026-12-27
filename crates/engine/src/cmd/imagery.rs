@@ -438,6 +438,16 @@ pub(crate) fn moves_pixels(rl: &RasterLayer, turn: Option<f64>) -> bool {
     turn.is_some() || rl.turn.is_some()
 }
 
+/// Whether `raster.moveScan` with `p` makes pixels again (a turn, or going back from one): the desktop runs it off the window.
+pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
+    let turn = turn_param(p).unwrap_or(None);
+    raster_name(s.map(), p)
+        .ok()
+        .and_then(|n| s.map().layer_by_name(n))
+        .and_then(|l| l.raster.as_ref())
+        .is_some_and(|rl| moves_pixels(rl, turn))
+}
+
 /// The turn on a thread of its own, with Cancel (#5932). A move with no turn copies no pixel and runs where it is called.
 fn move_scan_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -497,6 +507,10 @@ fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     } else {
         None
     };
+    // A turn made coarser to fit the computer's limit says so (the note rides on the raster, which also reopens with it).
+    let coarser = made.as_ref().and_then(|r| {
+        r.lost.iter().rev().find(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedScanTurn)).map(|n| n.text.clone())
+    });
     let rl = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).ok_or("no such layer")?;
     match made {
         Some(raster) => rl.data = Some(raster::LayerPixels::new(Arc::new(raster))),
@@ -512,6 +526,9 @@ fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     }
     rl.placement = Some(bbox);
     rl.turn = turn;
+    if let Some(text) = coarser {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedScanTurn, format!("{name}: {text}").into());
+    }
     Ok(json!({"layer": id, "extent": bbox}))
 }
 

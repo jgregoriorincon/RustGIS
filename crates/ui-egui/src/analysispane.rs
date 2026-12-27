@@ -3361,6 +3361,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                 georef_turn_typed(app, &typed);
                             }
                         }
+                    } else {
+                        // The field is gone with the mode: what was typed in it and not applied goes too.
+                        app.workflow.georef_turn = None;
                     }
                 }
                 if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {

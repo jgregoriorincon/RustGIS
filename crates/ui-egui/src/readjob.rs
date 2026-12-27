@@ -2620,6 +2620,23 @@ mod tests {
         assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], None), "the move asked last is the one that stands");
     }
 
+    /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.
+    #[test]
+    fn going_back_from_a_turn_runs_off_the_frame() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        assert_eq!(turn(&app), Some(30.0));
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        assert_eq!(turn(&app), Some(30.0), "not applied on the frame");
+        landed(&mut app, 60);
+        assert_eq!(turn(&app), None, "back to the plain picture once the read lands");
+    }
+
     #[test]
     fn whole_run_by_id_lands_model_with_one_undo_step() {
         let mut app = RustGisApp::with_sample();

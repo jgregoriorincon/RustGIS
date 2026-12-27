@@ -2,6 +2,7 @@
 //! the Web Mercator map, and made again as a north-up grid over the bounding box of the turned box.
 
 use super::{Band, DataError, GeoTransform, Orientation, Raster, Result, ScanExif, filled, from_stored, to_stored};
+use crate::loss::{LossCode, Note};
 use rustgis_geom::{Coord, MAX_LAT, lonlat_to_merc, merc_to_lonlat};
 
 impl Raster {
@@ -51,7 +52,8 @@ impl Raster {
         let (hw, hh) = (width_m / 2.0, height_m / 2.0);
         let (half_x, half_y) = ((hw * cos).abs() + (hh * sin).abs(), (hw * sin).abs() + (hh * cos).abs());
         // The output's pixels as large on the map as the scan's, the square root of their area, coarser to fit `max`.
-        let mut cell = ((width_m / w as f64) * (height_m / h as f64)).sqrt();
+        let cell0 = ((width_m / w as f64) * (height_m / h as f64)).sqrt();
+        let mut cell = cell0;
         let size = |cell: f64| ((2.0 * half_x / cell).ceil().max(1.0), (2.0 * half_y / cell).ceil().max(1.0));
         let (mut ow, mut oh) = size(cell);
         for _ in 0..64 {
@@ -110,7 +112,28 @@ impl Raster {
             }
         }
         let mut turned = self.clone();
-        turned.bands = out.into_iter().zip(self.bands.iter()).map(|(data, band)| Band { data, ..band.clone() }).collect();
+        // The samples are the new ones: the source band's own are not copied to be thrown away.
+        turned.bands = out
+            .into_iter()
+            .zip(self.bands.iter())
+            .map(|(data, band)| Band {
+                data,
+                name: band.name.clone(),
+                rgb_channel: band.rgb_channel,
+                stats: band.stats.clone(),
+                classes: band.classes.clone(),
+                wavelength: band.wavelength,
+            })
+            .collect();
+        if cell > cell0 * (1.0 + 1e-9) {
+            turned.lost.push(Note::loss(
+                LossCode::ApproximatedScanTurn,
+                format!(
+                    "turned, the {w} × {h} scan was made as {ow} × {oh} pixels, each {:.0}% wider than the scan's, to stay within this computer's limit for one raster",
+                    (cell / cell0 - 1.0) * 100.0
+                ),
+            ));
+        }
         turned.width = ow as u32;
         turned.height = oh as u32;
         turned.transform = GeoTransform { origin_x: lo.x, origin_y: hi.y, pixel_width: dlon, pixel_height: -dlat };
@@ -313,6 +336,17 @@ mod tests {
             let got = at(&out, 1, out.width / 2, row);
             assert!((got - want).abs() < 0.8, "row {row} at {lat}°: {got} against {want}");
         }
+    }
+
+    /// #5932: a turned picture made coarser to fit the limit says so with its loss code, and one made at the scan's own size
+    /// says nothing.
+    #[test]
+    fn a_coarser_turn_says_so_and_a_full_size_one_does_not() {
+        let said = |r: &Raster| r.lost.iter().filter(|n| n.loss == Some(LossCode::ApproximatedScanTurn)).count();
+        assert_eq!(said(&scan().turn_scan(BOX, 30.0, MAX).unwrap()), 0, "at the scan's own size");
+        let coarse = scan().turn_scan(BOX, 30.0, 600).unwrap();
+        assert_eq!(said(&coarse), 1, "{:?}", coarse.lost.iter().map(|n| &n.text).collect::<Vec<_>>());
+        assert!(coarse.width * coarse.height * 2 <= 600, "{}x{}", coarse.width, coarse.height);
     }
 
     /// #5932: a box that turned would pass the map's latitudes is refused, not drawn as one repeated row.

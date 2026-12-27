@@ -5509,7 +5509,9 @@ impl RustGisApp {
                 .find(|command| *command == id)
                 && (command != "raster.georeference" || params.get("path").is_none_or(Value::is_null))
                 // A move asked while a read is under way waits behind it too, so it isn't applied under a turn still running.
-                && (command != "raster.moveScan" || params.get("turn").is_some_and(|t| !t.is_null()) || readjob::busy(self))
+                && (command != "raster.moveScan" || params.get("turn").is_some_and(|t| !t.is_null())
+                        || rustgis_engine::cmd::imagery::move_scan_makes_pixels(&self.session, &params)
+                        || readjob::busy(self))
             {
                 return readjob::run(self, command, params);
             }

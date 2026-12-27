@@ -269,3 +269,20 @@ fn a_turned_scan_is_fitted_into_a_new_layer_from_its_file_and_not_shifted_by_poi
     let err = s.run("raster.georeference", &json!({"layer": "portrait", "points": points})).unwrap_err();
     assert!(err.contains("turned"), "{err}");
 }
+
+/// #5932: a move with no `turn` on a turned scan makes its pixels again (back from the turn), so the desktop runs it off the window.
+#[test]
+fn a_move_back_from_a_turn_is_one_that_makes_pixels() {
+    let mut s = scan(1);
+    let plain = json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0]});
+    let turned = json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 30});
+    assert!(!crate::cmd::imagery::move_scan_makes_pixels(&s, &plain), "a plain move on a plain scan copies no pixel");
+    assert!(crate::cmd::imagery::move_scan_makes_pixels(&s, &turned));
+    assert!(!crate::cmd::imagery::move_scan_makes_pixels(
+        &s,
+        &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 360})
+    ));
+    s.run("raster.moveScan", &turned).unwrap();
+    assert!(crate::cmd::imagery::move_scan_makes_pixels(&s, &plain), "back from a turn it reads the file");
+    assert!(!crate::cmd::imagery::move_scan_makes_pixels(&s, &json!({"layer": "nowhere", "extent": [0.0, 0.0, 1.0, 1.0]})));
+}
