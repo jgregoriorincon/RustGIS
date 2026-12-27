@@ -88,13 +88,14 @@ impl Raster {
         // A cell with no value: NaN, or the raster's no-data number.
         let nodata = self.nodata;
         let empty = move |v: f32| v.is_nan() || nodata.is_some_and(|n| f64::from(v) == n);
+        // Web Mercator x depends on the column alone: each column's is worked out once, not for every pixel.
+        let xs: Vec<f64> = (0..ow).map(|col| lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, hi.y)).x - cx).collect();
         for row in 0..oh {
             crate::progress::check()?;
             // The row's northing: the grid is even in latitude, not in metres.
             let lat = hi.y - (row as f64 + 0.5) * dlat;
             let y = lonlat_to_merc(Coord::new(lo.x, lat)).y - cy;
-            for col in 0..ow {
-                let x = lonlat_to_merc(Coord::new(lo.x + (col as f64 + 0.5) * dlon, lat)).x - cx;
+            for (col, &x) in xs.iter().enumerate() {
                 // Back through the turn (counter-clockwise), then to the scan's columns (even in metres, as longitude is) and
                 // rows (even in latitude: how the unturned scan is laid and drawn).
                 let (u, v) = (x * cos - y * sin, x * sin + y * cos);
