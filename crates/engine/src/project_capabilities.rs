@@ -1432,7 +1432,9 @@ fn command_keeps_scan_fit(id: &str, params: &Value) -> bool {
 fn command_turns_scan(id: &str, params: &Value) -> bool {
     match id {
         // A turn of nothing (0, a whole number of turns) turns nothing: an older reader lays it the same.
-        "raster.moveScan" => params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| d.rem_euclid(360.0) != 0.0)),
+        "raster.moveScan" => {
+            params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| !matches!(d.rem_euclid(360.0), 0.0 | 360.0)))
+        }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_turns_scan)),
         _ => false,
     }

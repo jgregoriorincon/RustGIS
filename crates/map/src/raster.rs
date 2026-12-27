@@ -3297,6 +3297,13 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
 fn placed(raster: Raster, placement: Option<ScanPlacement>) -> rustgis_data::Result<Raster> {
     match placement {
         Some(ScanPlacement { bbox, turn, exif, georef, scaled }) => {
+            // The fit's points are in the file's pixels and the turn is made from them too: a project holding both (only a
+            // hand-edited one can) has no one picture to say which comes first.
+            if turn.is_some() && georef.is_some() {
+                return Err(rustgis_data::DataError::of_conversion(
+                    "this scan is both turned and fitted to control points: a scan has one or the other".to_string(),
+                ));
+            }
             let laid = raster.into_saved_scan(bbox, exif)?;
             let laid = match turn {
                 Some(turn) => laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?,
@@ -9369,5 +9376,22 @@ mod tests {
         let clean = RasterStyle::default_for(rl_dem.preview_ok("checking resident pixels").unwrap());
         let clean_json = serde_json::to_string(&clean).unwrap();
         assert!(!clean_json.contains("class_labels") && !clean_json.contains("class_colors"), "{clean_json}");
+    }
+    /// #5932: a scan saved both turned and fitted (a hand-edited project) is refused on open, not fitted on the turned picture.
+    #[test]
+    fn a_scan_both_turned_and_fitted_is_refused() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let make = || {
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+            let mut r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            r.georeferenced = false;
+            r
+        };
+        let placement = |turn, georef: Option<serde_json::Value>| {
+            Some(super::ScanPlacement { bbox: [10.0, 50.0, 14.0, 52.0], turn, exif: None, georef: georef.map(Arc::new), scaled: false })
+        };
+        assert!(super::placed(make(), placement(Some(30.0), None)).is_ok(), "turned alone");
+        let both = super::placed(make(), placement(Some(30.0), Some(serde_json::json!({"transform": "affine"}))));
+        assert!(both.err().is_some_and(|e| e.to_string().contains("both turned and fitted")));
     }
 }

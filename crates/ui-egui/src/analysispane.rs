@@ -3346,11 +3346,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     }
                     // While Move Scan is on, the angle can be typed as well as dragged (#5932): Enter applies it.
                     if georef_move_active(app).is_some() {
-                        ui.label(tl!("Turn (°)"));
+                        let turn_label = ui.label(tl!("Turn (°)"));
                         let shown = app.workflow.georef_turn.clone().unwrap_or_else(|| format!("{}", georef_scan_turn(app)));
                         let mut text = shown;
                         let field = ui
                             .add(egui::TextEdit::singleline(&mut text).desired_width(52.0))
+                            .labelled_by(turn_label.id)
                             .on_hover_text(tl!("Degrees clockwise about the centre of the scan, or drag the round handle above it. Enter applies it"));
                         if field.changed() {
                             app.workflow.georef_turn = Some(text.clone());
