@@ -794,7 +794,7 @@ fn last_move_asked<'a>(own: f64, moves: impl IntoIterator<Item = &'a Value>) -> 
             Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
             None => before.map_or(own, |(_, turn)| turn),
         };
-        let extent: Option<Vec<f64>> = params.get("extent").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect());
+        let extent: Option<Vec<f64>> = params.get("extent").and_then(Value::as_array).and_then(|a| a.iter().map(Value::as_f64).collect());
         let bbox = extent.and_then(|e| <[f64; 4]>::try_from(e).ok()).filter(|b| b.iter().all(|v| v.is_finite()));
         bbox.map(|b| (b, turn)).or(before)
     })
@@ -2887,6 +2887,10 @@ mod tests {
         let after = json!({"extent": [2.0, 2.0, 6.0, 6.0]});
         assert_eq!(last_move_asked(0.0, [&good, &bad]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
         assert_eq!(last_move_asked(0.0, [&bad]), None, "nothing readable is asked");
+        // A box with an entry that is no number is not the box of the others: the command refuses it as a whole.
+        let five = json!({"extent": [1.0, "x", 2.0, 3.0, 4.0]});
+        assert_eq!(last_move_asked(0.0, [&five]), None);
+        assert_eq!(last_move_asked(0.0, [&good, &five]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
         assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
     }
 
