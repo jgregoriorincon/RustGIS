@@ -415,7 +415,9 @@ fn turned_scan(layer: &RasterLayer, bbox: [f64; 4], turn: Option<f64>) -> Result
     }
     // The layer's pixels, the file's beside them and the output (up to twice the file's at a quarter of a turn's corners) at once.
     if let Some(held) = layer.data.as_ref().map(|d| d.preview_ok("sizing the turned scan")) {
-        let bytes = u64::from(held.width) * u64::from(held.height) * held.bands.len() as u64 * 4;
+        // The file is read whole, whatever size the picture now held is (a turned one is the size of its bounding box).
+        let (w, h) = held.turned_from().unwrap_or((held.width, held.height));
+        let bytes = u64::from(w) * u64::from(h) * held.bands.len() as u64 * 4;
         refuse_unplanned(bytes, 4, "turn")?;
     }
     let mut source = layer.read_source()?;

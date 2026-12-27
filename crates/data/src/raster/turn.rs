@@ -83,7 +83,7 @@ impl Raster {
         }
         let mut out: Vec<Vec<f32>> = (0..bands).map(|_| filled(ow, oh, f32::NAN)).collect::<Result<_>>()?;
         let (fw, fh) = (w as f64, h as f64);
-        // Values of a colour table are codes, not amounts: the nearest pixel's own, as the project's warp takes for one.
+        // Values of a colour table, or of a band that names its classes, are codes, not amounts: the nearest pixel's own, as the project's warp takes for one.
         let blend = !matches!(self.color, super::ColorHint::Palette(_));
         // A cell with no value: NaN, or the raster's no-data number.
         let nodata = self.nodata;
@@ -107,7 +107,7 @@ impl Raster {
                 let dst = row * ow + col;
                 for (o, band) in out.iter_mut().zip(self.bands.iter()) {
                     if let Some(slot) = o.get_mut(dst) {
-                        *slot = sample(&band.data, w, h, c, r, blend, empty);
+                        *slot = sample(&band.data, w, h, c, r, blend && band.classes.is_empty(), empty);
                     }
                 }
             }
@@ -434,6 +434,12 @@ mod tests {
         s.bands[0].data = (0..40 * 20).map(|i| if (i % 40) % 2 == 0 { 2.0 } else { 200.0 }).collect();
         let out = s.turn_scan(BOX, 30.0, MAX).unwrap();
         assert!(out.bands[0].data.iter().all(|v| v.is_nan() || *v == 2.0 || *v == 200.0), "only the codes it had");
+        // A band whose values name classes holds codes too: kept nearest, not blended, with no colour table.
+        let mut s = scan();
+        s.bands[0].classes = vec!["water".into(); 256];
+        s.bands[0].data = (0..40 * 20).map(|i| if (i % 40) % 2 == 0 { 2.0 } else { 200.0 }).collect();
+        let out = s.turn_scan(BOX, 30.0, MAX).unwrap();
+        assert!(out.bands[0].data.iter().all(|v| v.is_nan() || *v == 2.0 || *v == 200.0), "only the classes it had");
         // A no-data number is not smeared into its neighbours: bilinear would make 50 next to the 100s.
         let mut s = scan();
         s.nodata = Some(0.0);
