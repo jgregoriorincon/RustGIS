@@ -5397,10 +5397,9 @@ impl RustGisApp {
     /// Runs a command by id: `ui.*` here, everything else in the engine.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(id, "edit.undo" | "edit.redo")
+        if id == "edit.undo"
             && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
             && self.reads.cancel_scan_moves(layer)
-            && id == "edit.undo"
         {
             // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was left).
             return Ok(json!({"cancelled": "raster.moveScan"}));

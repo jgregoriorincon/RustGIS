@@ -766,15 +766,14 @@ pub(crate) fn busy(app: &RustGisApp) -> bool {
 /// ones. One that was cancelled or whose project went counts for nothing.
 pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
     // By the layer's instance, as the queue holds it: the name or id a script asked with is the same layer, and another map's is not.
-    let instance = app.session.map().layer(layer).map(|l| l.instance_id());
-    instance?;
+    let instance = app.session.map().layer(layer).map(|l| l.instance_id())?;
     app.reads
         .job
         .iter()
         .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
         .chain(app.reads.waiting.iter())
-        .rfind(|a| a.command == "raster.moveScan" && a.layer == instance)
+        .rfind(|a| a.command == "raster.moveScan" && a.layer == Some(instance))
         .and_then(|a| {
             let extent: Vec<f64> = a.params.get("extent")?.as_array()?.iter().filter_map(Value::as_f64).collect();
             let turn = a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
@@ -2778,6 +2777,25 @@ mod tests {
         assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing is pending any more");
         app.run("edit.undo", Value::Null).unwrap();
         assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "with nothing pending, Undo undoes the step before");
+    }
+
+    /// #5932: Redo leaves a Move Scan under way alone: only Undo is the cancel of what is still queued.
+    #[test]
+    fn redo_leaves_a_move_scan_still_under_way() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        // Nothing was undone, so there is nothing to redo: the command says so, and the turn is still asked.
+        assert!(app.run("edit.redo", Value::Null).is_err());
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, Some(30.0), "the turn landed");
     }
 
     /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.
