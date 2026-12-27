@@ -61,9 +61,26 @@ impl Raster {
         let (half_x, half_y) = ((hw * cos).abs() + (hh * sin).abs(), (hw * sin).abs() + (hh * cos).abs());
         // The output's pixels as large on the map as the scan's, the square root of their area, coarser to fit `max`.
         // The finer of the scan's two spacings (they differ for a box whose shape isn't the picture's), so no detail is lost.
+        // The output grid is longitude/latitude (a scan's stand-in transform): its box is the turned box's bounds.
+        let (min, max_corner) = (Coord::new(cx - half_x, cy - half_y), Coord::new(cx + half_x, cy + half_y));
+        let (lo, hi) = (merc_to_lonlat(min), merc_to_lonlat(max_corner));
+        // Past the map's latitudes the grid's rows would all be one clamped row: say so rather than draw them.
+        if !(hi.y <= MAX_LAT && lo.y >= -MAX_LAT) {
+            return Err(DataError::Format(
+                "turned, the scan would pass the map's latitudes: move it toward the equator or turn it less".into(),
+            ));
+        }
         let cell0 = (width_m / w as f64).min(height_m / h as f64);
         let mut cell = cell0;
-        let size = |cell: f64| ((2.0 * half_x / cell).ceil().max(1.0), (2.0 * half_y / cell).ceil().max(1.0));
+        // The grid's rows are even in latitude, and a degree of latitude is longer on the map toward the poles (by 1/cos): the rows
+        // are counted for the tallest one, at the highest latitude, so it is no taller than a cell. A turn of 0 or 180° only moves
+        // the scan's own rows, which are even in latitude too, so they are counted as they were.
+        let per_lat = if sin.abs() < 1e-9 {
+            (2.0 * half_y) / (hi.y - lo.y)
+        } else {
+            width_m / (east - west) / lo.y.abs().max(hi.y.abs()).to_radians().cos()
+        };
+        let size = |cell: f64| ((2.0 * half_x / cell).ceil().max(1.0), ((hi.y - lo.y) * per_lat / cell).ceil().max(1.0));
         let (mut ow, mut oh) = size(cell);
         for _ in 0..64 {
             if ow * oh * bands as f64 <= max as f64 && ow <= f64::from(u32::MAX) && oh <= f64::from(u32::MAX) {
@@ -77,15 +94,6 @@ impl Raster {
             return Err(DataError::Format(format!("{w} × {h} pixels turned is too large to make here")));
         }
         let (ow, oh) = (ow as usize, oh as usize);
-        // The output grid is longitude/latitude (a scan's stand-in transform): its box is the turned box's bounds.
-        let (min, max_corner) = (Coord::new(cx - half_x, cy - half_y), Coord::new(cx + half_x, cy + half_y));
-        let (lo, hi) = (merc_to_lonlat(min), merc_to_lonlat(max_corner));
-        // Past the map's latitudes the grid's rows would all be one clamped row: say so rather than draw them.
-        if !(hi.y <= MAX_LAT && lo.y >= -MAX_LAT) {
-            return Err(DataError::Format(
-                "turned, the scan would pass the map's latitudes: move it toward the equator or turn it less".into(),
-            ));
-        }
         let (dlon, dlat) = ((hi.x - lo.x) / ow as f64, (hi.y - lo.y) / oh as f64);
         if !(dlon.is_finite() && dlat.is_finite() && dlon > 0.0 && dlat > 0.0) {
             return Err(DataError::Format("the scan's location couldn't be worked out".into()));
@@ -484,6 +492,23 @@ mod tests {
         let out = s.turn_scan(tall, 1.0, MAX * 40).unwrap();
         assert!(out.width >= 40, "{} columns across for the scan's 40", out.width);
         assert!(out.lost.iter().all(|n| n.loss != Some(LossCode::ApproximatedScanTurn)), "nothing was made coarser");
+    }
+
+    /// #5932: rows are even in latitude, so near the pole a row is taller in metres than one at the equator; the output has rows
+    /// enough that the tallest is no taller than the scan's own cell, or says it was made coarser.
+    #[test]
+    fn rows_are_no_taller_than_the_scans_cell_toward_the_pole() {
+        let big = [0.0, 50.0, 30.0, 80.0];
+        let mut s = scan();
+        s.place(big).unwrap();
+        let out = s.turn_scan(big, 90.0, MAX * 40).unwrap();
+        assert!(out.lost.iter().all(|n| n.loss != Some(LossCode::ApproximatedScanTurn)), "nothing was made coarser");
+        let (sw, ne) = (lonlat_to_merc(Coord::new(big[0], big[1])), lonlat_to_merc(Coord::new(big[2], big[3])));
+        let cell0 = ((ne.x - sw.x) / 40.0).min((ne.y - sw.y) / 20.0);
+        let t = &out.transform;
+        let top = t.origin_y;
+        let row_m = lonlat_to_merc(Coord::new(0.0, top)).y - lonlat_to_merc(Coord::new(0.0, top + t.pixel_height)).y;
+        assert!(row_m <= cell0 * (1.0 + 1e-6), "the tallest row is {row_m:.0} m, the scan's cell {cell0:.0} m");
     }
 
     /// #5932: a no-data number that doesn't fit an f32 (-9999.1) is compared as the f32 it is stored as.
