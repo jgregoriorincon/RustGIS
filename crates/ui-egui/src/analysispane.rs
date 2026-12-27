@@ -1350,6 +1350,17 @@ pub(crate) fn georef_scan_movable(app: &RustGisApp) -> Option<(u32, (u64, u64), 
     Some((layer.id, (app.session.map().instance_id(), layer.instance_id()), raster.placement?))
 }
 
+/// Whether a read is under way off the window. The browser has no read queue: a turn there is made inline, never pending.
+#[cfg(not(target_arch = "wasm32"))]
+fn reads_under_way(app: &RustGisApp) -> bool {
+    crate::readjob::busy(app)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reads_under_way(_app: &RustGisApp) -> bool {
+    false
+}
+
 /// The degrees clockwise the section's scan is turned about the centre of its box (#5932), 0 for none.
 pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
     let layer = georef_active_raster(app);
@@ -1358,7 +1369,7 @@ pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
     if let (Some((asked_layer, revision, turn)), Some(layer)) = (app.workflow.georef_turn_asked, layer)
         && layer.id == asked_layer
         && revision == app.session.revision
-        && crate::readjob::busy(app)
+        && reads_under_way(app)
     {
         return turn;
     }
