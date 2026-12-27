@@ -401,9 +401,14 @@ pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
         Some(Value::Number(n)) => n.as_f64().filter(|t| t.is_finite()),
         Some(_) => None,
     };
-    let turn = turn.ok_or("turn is a number of degrees clockwise")?.rem_euclid(360.0);
-    // rem_euclid of a tiny negative number is 360 after rounding.
-    Ok(Some(turn).filter(|t| *t != 0.0 && *t < 360.0))
+    Ok(Some(turn_degrees(turn.ok_or("turn is a number of degrees clockwise")?)).filter(|t| *t != 0.0))
+}
+
+/// An angle kept from 0 up to 360 (370 is 10, -90 is 270). `rem_euclid` of a tiny negative number is 360 after rounding, which is
+/// no turn, so it is 0 here: whoever compares an angle with the scan's turn uses this, as the command does.
+pub fn turn_degrees(degrees: f64) -> f64 {
+    let turn = degrees.rem_euclid(360.0);
+    if turn < 360.0 { turn } else { 0.0 }
 }
 
 /// The pixels of a scan laid over `bbox` and turned by `turn`, made from its file (`layer.read_source`), never from an earlier

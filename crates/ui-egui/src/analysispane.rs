@@ -1448,7 +1448,7 @@ pub(crate) fn georef_turn_typed(app: &mut RustGisApp, text: &str) {
     match text.trim().replace(',', ".").parse::<f64>() {
         Ok(turn) if turn.is_finite() => {
             // Kept from 0 up to 360, as the scan keeps it: 370 is 10 and -90 is 270.
-            let turn = turn.rem_euclid(360.0);
+            let turn = rustgis_engine::cmd::imagery::turn_degrees(turn);
             app.workflow.error = None;
             if turn != georef_scan_turn(app) {
                 georef_move_scan_to(app, layer, bbox, turn);
@@ -6134,7 +6134,7 @@ mod tests {
         georef_turn_typed(&mut app, "0");
         assert_eq!(app.workflow.error, None);
         // The turn the scan has already (none is 0, and 360 is none) writes nothing.
-        for same in ["0", " 0 ", "360", "-720", "0,0"] {
+        for same in ["0", " 0 ", "360", "-720", "0,0", "-1e-16"] {
             app.workflow.error = None;
             georef_turn_typed(&mut app, same);
             assert_eq!((app.workflow.error.clone(), app.session.revision), (None, revision), "{same:?}");
