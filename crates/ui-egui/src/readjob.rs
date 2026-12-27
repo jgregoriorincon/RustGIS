@@ -775,22 +775,29 @@ pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4
         .and_then(|l| l.raster.as_ref())
         .and_then(|r| r.turn)
         .map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
-    app.reads
+    let asked = app
+        .reads
         .job
         .iter()
         .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
         .chain(app.reads.waiting.iter())
-        .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance))
-        // A move with no `turn` keeps the angle the one before it leaves (the scan's own for the first).
-        .fold(None, |before: Option<([f64; 4], f64)>, a| {
-            let extent: Vec<f64> = a.params.get("extent")?.as_array()?.iter().filter_map(Value::as_f64).collect();
-            let turn = match a.params.get("turn").filter(|t| !t.is_null()) {
-                Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
-                None => before.map_or(own, |(_, turn)| turn),
-            };
-            Some((<[f64; 4]>::try_from(extent).ok().filter(|b| b.iter().all(|v| v.is_finite()))?, turn))
-        })
+        .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance));
+    last_move_asked(own, asked.map(|a| &a.params))
+}
+
+/// The box and angle the moves asked, in order, leave a scan at, given the angle `own` it has now. A move with no `turn` keeps the
+/// angle the one before it leaves; one whose box can't be read is passed over, not taken for the end of the queue.
+fn last_move_asked<'a>(own: f64, moves: impl IntoIterator<Item = &'a Value>) -> Option<([f64; 4], f64)> {
+    moves.into_iter().fold(None, |before: Option<([f64; 4], f64)>, params| {
+        let turn = match params.get("turn").filter(|t| !t.is_null()) {
+            Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
+            None => before.map_or(own, |(_, turn)| turn),
+        };
+        let extent: Option<Vec<f64>> = params.get("extent").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect());
+        let bbox = extent.and_then(|e| <[f64; 4]>::try_from(e).ok()).filter(|b| b.iter().all(|v| v.is_finite()));
+        bbox.map(|b| (b, turn)).or(before)
+    })
 }
 
 /// Why a command asked for can't run now: what was open when it was asked isn't any more.
@@ -2870,6 +2877,17 @@ mod tests {
         landed(&mut app, 120);
         let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
         assert_eq!((r.placement.unwrap(), r.turn), ([1.0, 1.0, 5.0, 5.0], Some(30.0)));
+    }
+
+    /// #5932: a queued move whose box can't be read is passed over: the ones before it still say where the scan will be.
+    #[test]
+    fn a_queued_move_with_a_bad_box_does_not_drop_the_ones_before_it() {
+        let good = json!({"extent": [1.0, 1.0, 5.0, 5.0], "turn": 30});
+        let bad = json!({"extent": "not a box"});
+        let after = json!({"extent": [2.0, 2.0, 6.0, 6.0]});
+        assert_eq!(last_move_asked(0.0, [&good, &bad]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        assert_eq!(last_move_asked(0.0, [&bad]), None, "nothing readable is asked");
+        assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
     }
 
     /// #5932: going back from a turn (`turn: 0`) reads the file again, so it runs off the frame too.
