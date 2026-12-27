@@ -1434,12 +1434,8 @@ pub(crate) fn georef_toggle_move(app: &mut RustGisApp) {
 pub(crate) fn georef_move_scan_to(app: &mut RustGisApp, layer: u32, bbox: [f64; 4], turn: f64) {
     // A typed angle not yet applied was for the scan as it was: the field shows the angle the scan has now.
     app.workflow.georef_turn = None;
-    let turned = app.session.map().layer(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
-    let mut p = json!({"layer": layer, "extent": bbox});
-    if turn != 0.0 || turned {
-        p["turn"] = json!(turn);
-    }
-    app.workflow.error = app.run("raster.moveScan", p).err();
+    // Always given: a move with no `turn` keeps the angle the scan has, and a 0 asked behind a turn still queued must turn it back.
+    app.workflow.error = app.run("raster.moveScan", json!({"layer": layer, "extent": bbox, "turn": turn})).err();
 }
 
 /// The scan Move Scan is on for turned by what was typed, in degrees clockwise (#5932): the box stays. A comma is a decimal point.

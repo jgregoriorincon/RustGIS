@@ -63,7 +63,7 @@ pub fn commands() -> Vec<C> {
         C::new("raster.moveScan", "Move Scan", "Imagery › Alignment", move_scan).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .read_ahead("Move Scan", true, |s, p, _| move_scan_ahead(s, p).map(Into::into))
             .params(
-            r#"{"layer": raster name|id (a scan laid over the map: with no coordinates of its own and not fitted to control points), "extent": [west, south, east, north] in degrees, the box to lay it over (each west below its east, each south below its north, latitudes within ±90, longitudes within ±720), "turn"?: degrees clockwise as seen on the map (Web Mercator), about the centre of the box (default 0; any number, taken from 0 up to 360). A turned scan is made from its file's pixels each time, never from an earlier turn, so a scan read from a file on this computer or held in the project} Answers the layer and the box. The scan stays a scan: it reopens in the box and angle, and Apply Control Points fits it again from its file."#,
+            r#"{"layer": raster name|id (a scan laid over the map: with no coordinates of its own and not fitted to control points), "extent": [west, south, east, north] in degrees, the box to lay it over (each west below its east, each south below its north, latitudes within ±90, longitudes within ±720), "turn"?: degrees clockwise as seen on the map (Web Mercator), about the centre of the box (default: the angle the scan has, so a move keeps it; 0 turns it back; any number, taken from 0 up to 360). A turned scan is made from its file's pixels each time, never from an earlier turn, so a scan read from a file on this computer or held in the project} Answers the layer and the box. The scan stays a scan: it reopens in the box and angle, and Apply Control Points fits it again from its file."#,
         ),
         C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory().params(
             r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}"#,
@@ -385,8 +385,8 @@ fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     Ok([w, south, e, north])
 }
 
-/// The angle `raster.moveScan` turns by: degrees clockwise, any finite number, kept from 0 up to 360. No turn (absent, null or
-/// a whole number of turns) is `None`, the move that copies no pixel.
+/// The angle `raster.moveScan` is asked to turn by: degrees clockwise, any finite number, kept from 0 up to 360. `None` for a whole
+/// number of turns (the scan as the file has it) and for none given: [`kept_turn`] says what none given means for a scan.
 pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
     let turn = match p.get("turn") {
         None | Some(Value::Null) => return Ok(None),
@@ -394,6 +394,12 @@ pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
         Some(_) => None,
     };
     Ok(Some(turn_degrees(turn.ok_or("turn is a number of degrees clockwise")?)).filter(|t| *t != 0.0))
+}
+
+/// The angle a move lays the scan at: the one asked, or with no `turn` (absent or null) the one it has, so a move keeps the angle
+/// (no command reports it, so a caller could not give it back); `turn: 0` turns it back.
+pub(crate) fn kept_turn(rl: &RasterLayer, p: &Value) -> Result<Option<f64>, String> {
+    if p.get("turn").is_none_or(Value::is_null) { Ok(rl.turn) } else { turn_param(p) }
 }
 
 pub use rustgis_map::raster::turn_degrees;
@@ -450,14 +456,15 @@ pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
         .is_some_and(|rl| moves_pixels(rl, turn))
 }
 
-/// The turn on a thread of its own, with Cancel (#5932). A move with no turn copies no pixel and runs where it is called.
+/// The turn on a thread of its own, with Cancel (#5932). A move of a scan that is not turned and is not to be copies no pixel and runs where it is called.
 pub(super) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let bbox = scan_box_param(p)?;
-        let turn = turn_param(p)?;
+        turn_param(p)?;
         let name = raster_name(s.map(), p)?.to_string();
         let Some(rl) = s.map().layer_by_name(&name).and_then(|l| l.raster.as_ref()) else { return Ok(None) };
+        let turn = kept_turn(rl, p)?;
         // The command refuses these itself.
         if rl.georef.is_some() || !moves_pixels(rl, turn) || rl.data.is_none() {
             return Ok(None);
@@ -476,15 +483,16 @@ pub(super) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::re
 /// `raster.moveScan`: lays a scan over another longitude/latitude box (#5876), turned about its centre if asked (#5932). It
 /// stays a scan: its placement is the new box (and angle), so it reopens there and a fit starts again from its file, which
 /// `raster.georeference` with an extent doesn't leave.
-/// Without a turn no pixel is copied: the raster that describes where the scan lies is a new one, and it shares its bands with
+/// Of a scan that is not turned, with no turn asked, no pixel is copied: the raster that describes where the scan lies is a new one, and it shares its bands with
 /// the one Undo holds (`Bands` is copy on write), so the command is a few field writes and runs on the UI thread with nothing
 /// to cancel. A turn makes new pixels from the file: the desktop app does it off the window ([`move_scan_ahead`]).
 fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     let name = raster_name(s.map(), p)?.to_string();
     let bbox = scan_box_param(p)?;
-    let turn = turn_param(p)?;
+    turn_param(p)?;
     let id = s.map().layer_by_name(&name).map(|l| l.id).ok_or_else(|| format!("no raster layer '{name}'"))?;
     let rl = s.map().layer(id).and_then(|l| l.raster.as_ref()).ok_or_else(|| format!("no raster layer '{name}'"))?;
+    let turn = kept_turn(rl, p)?;
     if rl.georef.is_some() {
         return Err(format!(
             "{name} is fitted to its control points: Apply Control Points fits it again from its file, and Undo puts it back where it was"

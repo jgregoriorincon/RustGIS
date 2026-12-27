@@ -2995,7 +2995,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   crop the file first. It is made on a thread of its own, on several threads for a large one, and Cancel stops it. A turn
   or a move asked while another is being made waits for it and goes on from what it leaves. The
   command is `raster.moveScan` with `"turn"`: degrees clockwise about the centre of the box, any number, kept from 0 up to
-  360 (a missing `turn`, or a whole number of turns, is no turn); the box in the project stays the unturned one, and the
+  360 (a move with no `turn` keeps the angle the scan has; `0`, or a whole number of turns, turns it back); the box in the project stays the unturned one, and the
   project saves the angle and makes the pixels again as it opens. It needs the scan's file, on this computer or held in
   the project, and refuses a scan read reduced in size, with a way out (crop the file first). Apply still fits the scan
   from its file, which ends its turn.

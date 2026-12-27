@@ -270,7 +270,7 @@ fn a_turned_scan_is_fitted_into_a_new_layer_from_its_file_and_not_shifted_by_poi
     assert!(err.contains("turned"), "{err}");
 }
 
-/// #5932: a move with no `turn` on a turned scan makes its pixels again (back from the turn), so the desktop runs it off the window.
+/// #5932: a move of a turned scan makes its pixels again (back from the turn with `turn: 0`, or at the same angle), so the desktop runs it off the window.
 #[test]
 fn a_move_back_from_a_turn_is_one_that_makes_pixels() {
     let mut s = scan(1);
@@ -285,6 +285,24 @@ fn a_move_back_from_a_turn_is_one_that_makes_pixels() {
     s.run("raster.moveScan", &turned).unwrap();
     assert!(crate::cmd::imagery::move_scan_makes_pixels(&s, &plain), "back from a turn it reads the file");
     assert!(!crate::cmd::imagery::move_scan_makes_pixels(&s, &json!({"layer": "nowhere", "extent": [0.0, 0.0, 1.0, 1.0]})));
+}
+
+/// #5932: a move with no `turn` keeps the angle the scan has (no command reports it, so a caller could not give it back); `turn: 0`
+/// turns it back. The pixels are those of turning it by that angle in the new box.
+#[test]
+fn a_move_with_no_turn_keeps_the_angle() {
+    let moved = [11.0, 20.0, 15.0, 22.0];
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": moved})).unwrap();
+    assert_eq!(layer(&s).turn, Some(30.0), "the angle stays");
+    assert_eq!(layer(&s).placement, Some(moved));
+    let mut direct = scan(1);
+    direct.run("raster.moveScan", &json!({"layer": "portrait", "extent": moved, "turn": 30})).unwrap();
+    let cells = |s: &Session| layer(s).data.as_ref().unwrap().preview_ok("test").clone();
+    assert!(cells(&s).extent() == cells(&direct).extent(), "the same picture as turning it there");
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": moved, "turn": 0})).unwrap();
+    assert_eq!(layer(&s).turn, None, "turn 0 turns it back");
 }
 
 /// #5932: a layer holding a turn that is not a scan a fit can start again from (a hand-edited project: a web address for its file)

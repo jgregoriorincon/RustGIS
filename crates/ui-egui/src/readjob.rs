@@ -768,16 +768,27 @@ pub(crate) fn busy(app: &RustGisApp) -> bool {
 pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
     // By the layer's instance, as the queue holds it: the name or id a script asked with is the same layer, and another map's is not.
     let instance = app.session.map().layer(layer).map(|l| l.instance_id())?;
+    let own = app
+        .session
+        .map()
+        .layer(layer)
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|r| r.turn)
+        .map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
     app.reads
         .job
         .iter()
         .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
         .map(|j| &j.asked)
         .chain(app.reads.waiting.iter())
-        .rfind(|a| a.command == "raster.moveScan" && a.layer == Some(instance))
-        .and_then(|a| {
+        .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance))
+        // A move with no `turn` keeps the angle the one before it leaves (the scan's own for the first).
+        .fold(None, |before: Option<([f64; 4], f64)>, a| {
             let extent: Vec<f64> = a.params.get("extent")?.as_array()?.iter().filter_map(Value::as_f64).collect();
-            let turn = a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
+            let turn = match a.params.get("turn").filter(|t| !t.is_null()) {
+                Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
+                None => before.map_or(own, |(_, turn)| turn),
+            };
             Some((<[f64; 4]>::try_from(extent).ok().filter(|b| b.iter().all(|v| v.is_finite()))?, turn))
         })
 }
@@ -2660,7 +2671,7 @@ mod tests {
         assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], Some(30.0)), "the turn landed, the move has not");
         assert!(app.reads.job.is_some(), "the move behind the turn runs on a worker of its own");
         landed(&mut app, 60);
-        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], None), "the move asked last is the one that stands");
+        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], Some(30.0)), "the move asked last stands, at the angle the turn left");
     }
 
     /// #5932: a turn asked while another still runs is made from what that one leaves, so the last angle asked is the one that stands
@@ -2844,7 +2855,24 @@ mod tests {
         assert_eq!((r.placement.unwrap(), r.turn), ([0.0, 0.0, 4.0, 4.0], None), "the step before went back, the turn did not land");
     }
 
-    /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.
+    /// #5932: a move asked with no `turn` keeps the angle the one before it leaves, so the outline and the next input go on at it.
+    #[test]
+    fn a_move_with_no_turn_behind_a_turn_keeps_its_angle_in_the_queue() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0]})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([1.0, 1.0, 5.0, 5.0], Some(30.0)));
+    }
+
+    /// #5932: going back from a turn (`turn: 0`) reads the file again, so it runs off the frame too.
     #[test]
     fn going_back_from_a_turn_runs_off_the_frame() {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -2855,7 +2883,7 @@ mod tests {
         let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
         assert_eq!(turn(&app), Some(30.0));
         app.reads_off_frame = true;
-        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 0})).unwrap();
         assert_eq!(turn(&app), Some(30.0), "not applied on the frame");
         landed(&mut app, 60);
         assert_eq!(turn(&app), None, "back to the plain picture once the read lands");
