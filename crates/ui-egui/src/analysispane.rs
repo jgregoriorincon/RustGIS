@@ -6096,7 +6096,7 @@ mod tests {
     #[test]
     fn a_turned_scan_is_picked_and_marked_through_its_turn() {
         let mut app = RustGisApp::with_sample();
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let png = crate::georefscan::TEST_SCAN_PNG;
         app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
         let id = app.session.map().layer_by_name("plate").unwrap().id;
         app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 90})).unwrap();

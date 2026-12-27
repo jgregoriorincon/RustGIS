@@ -512,6 +512,8 @@ fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
                 return Err(format!("{name}: the layer changed during the turn; try again"));
             }
             Some((_, done)) => done,
+            // No read-ahead was taken: the window's own panes send a turn to the read queue, but the Assistant, MCP, a script line and
+            // the file bridge reach this on their caller's thread, as `raster.georeference` does (a scoped read is a reviewed list).
             None => turned_scan(&layer, bbox, turn),
         };
         Some(made.map_err(|e| format!("{name}: {e}"))?)

@@ -181,6 +181,11 @@ pub(crate) fn paint(p: &egui::Painter, quad: [Pos2; 4], dragging: bool) {
     }
 }
 
+/// A 4 × 4 PNG (base64) the tests add as a scan with no coordinates.
+#[cfg(test)]
+pub(crate) const TEST_SCAN_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+
 #[cfg(test)]
 mod tests {
     use super::*;

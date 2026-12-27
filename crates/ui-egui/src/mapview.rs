@@ -9629,7 +9629,7 @@ mod tests {
     #[test]
     fn move_scan_turns_the_scan_by_its_handle() {
         let mut h = selection_harness();
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+        let png = crate::georefscan::TEST_SCAN_PNG;
         h.state_mut().run("layer.addDataBytes", json!({"fileName": "plate.png", "data": png})).unwrap();
         let id = h.state().session.map().layer_by_name("plate").unwrap().id;
         h.state_mut().run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
