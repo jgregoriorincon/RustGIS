@@ -1373,7 +1373,8 @@ pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
     {
         return turn;
     }
-    layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.turn).unwrap_or(0.0)
+    // A project file is hostile input: a turn it holds outside 0-360 is read as the angle it means.
+    layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.turn).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees)
 }
 
 /// Whether the view lets a scan be moved by hand: the Web Mercator map, facing north and looking straight down, with the Explore tool
@@ -6112,6 +6113,23 @@ mod tests {
         let marks = georef_marks(&app);
         let at = marks.first().and_then(|m| m.image).expect("the image point is drawn");
         assert!(at.x > 3.2 && at.y > 3.2, "{at:?}");
+    }
+
+    /// #5932: a project file is hostile: a `turn` it holds outside 0-360 (1e300) is read as the angle it means, so the outline and the
+    /// handle are drawn at finite places and the scan can be grabbed.
+    #[test]
+    fn a_hand_edited_turn_is_read_as_its_angle() {
+        let mut app = RustGisApp::with_sample();
+        let scan = a_scan(&mut app);
+        for stored in [1e300, 400.0, -5.0] {
+            app.session.map_mut().layer_mut(scan).unwrap().raster.as_mut().unwrap().turn = Some(stored);
+            app.run_ui("ui.georeference", &json!({"layer": scan})).unwrap();
+            let read = georef_scan_turn(&app);
+            assert_eq!(read, rustgis_engine::cmd::imagery::turn_degrees(stored), "{stored}");
+            assert!((0.0..360.0).contains(&read));
+            let quad = [egui::pos2(0.0, 10.0), egui::pos2(10.0, 10.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 0.0)];
+            assert!(crate::georefscan::turned(quad, read).iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{stored}");
+        }
     }
 
     /// #5932: the Turn field takes degrees (a comma is a decimal point), turns nothing for what isn't a number, and writes nothing
