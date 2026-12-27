@@ -377,7 +377,7 @@ pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
         match app.run_by_user(jump.command, Value::Null) {
             Err(_) => return,
             // Leaving a queued Move Scan went back no step (#5932): the jump still takes every step it asked.
-            Ok(v) if v.get("cancelled").is_some() => continue,
+            Ok(v) if v.get("cancelled").and_then(Value::as_str) == Some("raster.moveScan") => continue,
             Ok(_) => jump.done += 1,
         }
         if jump.done < jump.total && start.elapsed() >= std::time::Duration::from_millis(8) {

@@ -340,14 +340,6 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
     let layer = raster_name(s.map(), p)?.to_string();
     refuse_fitted(s, p, &layer)?;
     let r = raster(s, p, "mapping an image point to the original grid")?;
-    // Its points are in the file's pixels and its own are the turned picture's: a fit starts again from the file, a shift and
-    // scale by points would not (#5932).
-    let turned = s.map().layer_by_name(&layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
-    if turned && p.get("transform").is_none_or(Value::is_null) && p.get("points").is_some_and(|v| !v.is_null()) {
-        return Err(format!(
-            "{layer} is turned: its points are in the file's pixels, so give a transform (the fit starts again from the file), or turn it back to 0 with raster.moveScan"
-        ));
-    }
     if p.get("transform").is_some_and(|v| !v.is_null()) {
         // A transform fits control points: an extent given beside it would be passed over.
         if p.get("extent").is_some_and(|e| !e.is_null()) {
@@ -1167,7 +1159,7 @@ fn warp_plan_of(p: &Value, r: &Arc<Raster>) -> Result<(WarpPlan, Option<String>,
 /// worker with Cancel. The command accepts the result only while the source is
 /// current. The browser has no worker, and a request with `path` writes through
 /// `write_and_report`, which isn't ready to run off the window (#4735).
-pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let asked = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
@@ -1238,6 +1230,14 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
         return Err(format!(
             "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
+        ));
+    }
+    // Its points are in the file's pixels and its own are the turned picture's: a fit starts again from the file, a shift and
+    // scale by points would not (#5932). Here, so the read made ahead of the command isn't started for what it refuses.
+    let turned = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
+    if turned && p.get("transform").is_none_or(Value::is_null) && p.get("points").is_some_and(|v| !v.is_null()) {
+        return Err(format!(
+            "{layer} is turned: its points are in the file's pixels, so give a transform (the fit starts again from the file), or turn it back to 0 with raster.moveScan"
         ));
     }
     Ok(())

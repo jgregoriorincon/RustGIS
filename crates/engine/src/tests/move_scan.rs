@@ -311,6 +311,17 @@ fn a_turned_layer_that_is_not_a_scan_of_a_file_here_is_not_fitted_from_it() {
     }
 }
 
+/// #5932: points with no transform on a turned scan are refused before any work is started for them, as the command refuses them.
+#[test]
+fn points_without_a_transform_on_a_turned_scan_start_no_work() {
+    let mut s = scan(1);
+    s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 30})).unwrap();
+    let p = json!({"layer": "portrait", "points": [[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20]]});
+    let error = crate::cmd::imagery::georeference_ahead(&mut s, &p).err().expect("refused before reading");
+    assert!(error.contains("is turned: its points are in the file's pixels"), "{error}");
+    assert!(s.run("raster.georeference", &p).expect_err("and by the command").contains("is turned"));
+}
+
 /// #5932: a turned scan is made again from its file for every move, so one whose file is gone fails a plain move and says what to do.
 #[test]
 fn a_turned_scan_whose_file_is_gone_says_how_out() {

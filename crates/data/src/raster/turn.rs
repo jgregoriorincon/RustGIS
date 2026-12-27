@@ -59,7 +59,7 @@ impl Raster {
         // The turned box's corners as offsets from the centre, clockwise: (dx, dy) goes to (dx cos + dy sin, -dx sin + dy cos).
         let (hw, hh) = (width_m / 2.0, height_m / 2.0);
         let (half_x, half_y) = ((hw * cos).abs() + (hh * sin).abs(), (hw * sin).abs() + (hh * cos).abs());
-        // The output's pixels as large on the map as the scan's, the square root of their area, coarser to fit `max`.
+        // The output's pixels as large on the map as the scan's, coarser to fit `max`.
         // The finer of the scan's two spacings (they differ for a box whose shape isn't the picture's), so no detail is lost.
         // The output grid is longitude/latitude (a scan's stand-in transform): its box is the turned box's bounds.
         let (min, max_corner) = (Coord::new(cx - half_x, cy - half_y), Coord::new(cx + half_x, cy + half_y));
