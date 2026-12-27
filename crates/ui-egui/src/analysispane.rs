@@ -1449,7 +1449,10 @@ pub(crate) fn georef_turn_typed(app: &mut RustGisApp, text: &str) {
         Ok(turn) if turn.is_finite() => {
             // Kept from 0 up to 360, as the scan keeps it: 370 is 10 and -90 is 270.
             let turn = rustgis_engine::cmd::imagery::turn_degrees(turn);
-            app.workflow.error = None;
+            // Only the field's own message goes: the error of another action stays up.
+            if app.workflow.error.as_deref() == Some(tl!("Turn is a number of degrees, clockwise").as_ref()) {
+                app.workflow.error = None;
+            }
             if turn != georef_scan_turn(app) {
                 georef_move_scan_to(app, layer, bbox, turn);
             }
@@ -6133,6 +6136,11 @@ mod tests {
         assert!(app.workflow.error.is_some());
         georef_turn_typed(&mut app, "0");
         assert_eq!(app.workflow.error, None);
+        // A number typed takes off the field's own message only: the error of another action stays up.
+        app.workflow.error = Some("Apply Control Points: a blank cell".into());
+        georef_turn_typed(&mut app, "0");
+        assert_eq!(app.workflow.error.as_deref(), Some("Apply Control Points: a blank cell"));
+        app.workflow.error = None;
         // The turn the scan has already (none is 0, and 360 is none) writes nothing.
         for same in ["0", " 0 ", "360", "-720", "0,0", "-1e-16"] {
             app.workflow.error = None;
