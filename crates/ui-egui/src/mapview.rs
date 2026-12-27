@@ -9658,7 +9658,7 @@ mod tests {
                 if raster(h).turn == turn {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the worker's completion is delivered by a real frame
             }
             panic!("the turn never landed: {:?} not {turn:?}", raster(h).turn);
         };
