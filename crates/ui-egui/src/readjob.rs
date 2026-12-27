@@ -2616,6 +2616,15 @@ mod tests {
         app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
         app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0]})).unwrap();
         assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "neither was applied on the frame");
+        // Land the turn alone: the move behind it then starts its own worker (with Cancel), it is not made on the window.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app.reads.waiting.is_empty() {
+            land(&mut app);
+            assert!(std::time::Instant::now() < end, "the turn never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the worker's completion is delivered by a real frame
+        }
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], Some(30.0)), "the turn landed, the move has not");
+        assert!(app.reads.job.is_some(), "the move behind the turn runs on a worker of its own");
         landed(&mut app, 60);
         assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], None), "the move asked last is the one that stands");
     }
