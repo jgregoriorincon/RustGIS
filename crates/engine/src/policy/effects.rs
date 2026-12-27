@@ -164,7 +164,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     if spec.id == "raster.georeference"
         && params.get("transform").is_some_and(|v| !v.is_null())
         && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
-        && s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some())
+        && s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some() && r.embedded.is_none())
     {
         effects = effects.with(Effect::Files);
     }
@@ -395,6 +395,10 @@ mod identify_tests {
         assert!(!fit_reach(&s, &json!({"layer": "pixel", "transform": null, "points": []})).contains(Effect::Files));
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = None;
         assert!(!fit_reach(&s, &fit).contains(Effect::Files), "a scan never turned is fitted from its pixels");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = Some(30.0);
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = Some(Default::default());
+        assert!(!fit_reach(&s, &fit).contains(Effect::Files), "held bytes are no file");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = None;
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = Some(30.0);
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = Some(Default::default());
         assert!(!reach(&s, &turned).contains(Effect::Files), "held bytes are no file");
