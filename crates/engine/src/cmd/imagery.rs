@@ -364,7 +364,7 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
 
 /// The box `raster.moveScan` lays a scan over: four finite degrees, each west below its east and south below its north,
 /// latitudes within ±90 (a scan can't lie past a pole).
-fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
+pub fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     let a = p.get("extent").and_then(Value::as_array).ok_or("extent is [west, south, east, north] in degrees")?;
     let [w, south, e, north] = a
         .iter()

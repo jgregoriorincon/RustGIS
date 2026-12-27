@@ -794,8 +794,8 @@ fn last_move_asked<'a>(own: f64, moves: impl IntoIterator<Item = &'a Value>) -> 
             Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
             None => before.map_or(own, |(_, turn)| turn),
         };
-        let extent: Option<Vec<f64>> = params.get("extent").and_then(Value::as_array).and_then(|a| a.iter().map(Value::as_f64).collect());
-        let bbox = extent.and_then(|e| <[f64; 4]>::try_from(e).ok()).filter(|b| b.iter().all(|v| v.is_finite()));
+        // The box as the command reads it: what it refuses is not a box the scan will be in.
+        let bbox = rustgis_engine::cmd::imagery::scan_box_param(params).ok();
         bbox.map(|b| (b, turn)).or(before)
     })
 }
@@ -2891,6 +2891,8 @@ mod tests {
         let five = json!({"extent": [1.0, "x", 2.0, 3.0, 4.0]});
         assert_eq!(last_move_asked(0.0, [&five]), None);
         assert_eq!(last_move_asked(0.0, [&good, &five]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        // And what else it refuses: a west past its east.
+        assert_eq!(last_move_asked(0.0, [&good, &json!({"extent": [5.0, 1.0, 1.0, 5.0]})]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
         assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
     }
 
