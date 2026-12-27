@@ -131,9 +131,6 @@ pub struct Workflow {
     georef_move: Option<(u64, u64)>,
     /// What is typed in the Turn field of Move Scan and not yet applied (#5932); `None` shows the scan's own turn.
     georef_turn: Option<String>,
-    /// The turn last asked of the scan (its layer, the session's revision when it was asked, the degrees) while it is made in the
-    /// background: until it lands the scan still has its old turn, and a typed angle or a drag is worked out from this one (#5932).
-    georef_turn_asked: Option<(u32, u64, f64)>,
     /// The row the pointer is over in the table, and the row of the mark it is over on the map, as of the last frame (#5794).
     georef_hover_row: Option<usize>,
     georef_hover_mark: Option<usize>,
@@ -1350,27 +1347,23 @@ pub(crate) fn georef_scan_movable(app: &RustGisApp) -> Option<(u32, (u64, u64), 
     Some((layer.id, (app.session.map().instance_id(), layer.instance_id()), raster.placement?))
 }
 
-/// Whether a read is under way off the window. The browser has no read queue: a turn there is made inline, never pending.
+/// The turn a queued or running Move Scan of `layer` leaves it at. The browser has no read queue: a turn there is made inline,
+/// never pending.
 #[cfg(not(target_arch = "wasm32"))]
-fn reads_under_way(app: &RustGisApp) -> bool {
-    crate::readjob::busy(app)
+fn pending_scan_turn(app: &RustGisApp, layer: u32) -> Option<f64> {
+    crate::readjob::pending_scan_turn(app, layer)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn reads_under_way(_app: &RustGisApp) -> bool {
-    false
+fn pending_scan_turn(_app: &RustGisApp, _layer: u32) -> Option<f64> {
+    None
 }
 
 /// The degrees clockwise the section's scan is turned about the centre of its box (#5932), 0 for none.
 pub(crate) fn georef_scan_turn(app: &RustGisApp) -> f64 {
     let layer = georef_active_raster(app);
-    // A turn asked and still being made is the scan's turn for what comes next; once a read lands (the revision moves) or none
-    // is under way, it is the one the scan has.
-    if let (Some((asked_layer, revision, turn)), Some(layer)) = (app.workflow.georef_turn_asked, layer)
-        && layer.id == asked_layer
-        && revision == app.session.revision
-        && reads_under_way(app)
-    {
+    // A turn asked and still queued or being made is the scan's turn for what comes next, whatever else changes meanwhile.
+    if let Some(turn) = layer.and_then(|l| pending_scan_turn(app, l.id)) {
         return turn;
     }
     // A project file is hostile input: a turn it holds outside 0-360 is read as the angle it means.
@@ -1439,7 +1432,6 @@ pub(crate) fn georef_move_scan_to(app: &mut RustGisApp, layer: u32, bbox: [f64; 
         p["turn"] = json!(turn);
     }
     app.workflow.error = app.run("raster.moveScan", p).err();
-    app.workflow.georef_turn_asked = app.workflow.error.is_none().then_some((layer, app.session.revision, turn));
 }
 
 /// The scan Move Scan is on for turned by what was typed, in degrees clockwise (#5932): the box stays. A comma is a decimal point.

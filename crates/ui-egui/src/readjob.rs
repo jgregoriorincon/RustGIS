@@ -748,6 +748,19 @@ pub(crate) fn busy(app: &RustGisApp) -> bool {
     app.reads.job.is_some() || !app.reads.waiting.is_empty() || !app.reads.cancelled.is_empty()
 }
 
+/// The turn the last `raster.moveScan` still under way or waiting (in the order they were asked) will leave `layer` at, in degrees
+/// from 0 up to 360: until it lands the scan still has its old turn, and a typed angle or a drag is worked out from this one (#5932).
+/// `None` when no move of that layer is in the queue, so the scan's own turn is the one.
+pub(crate) fn pending_scan_turn(app: &RustGisApp, layer: u32) -> Option<f64> {
+    app.reads
+        .job
+        .iter()
+        .map(|j| &j.asked)
+        .chain(app.reads.waiting.iter())
+        .rfind(|a| a.command == "raster.moveScan" && a.params.get("layer").and_then(Value::as_u64) == Some(u64::from(layer)))
+        .map(|a| a.params.get("turn").and_then(Value::as_f64).map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees))
+}
+
 /// Why a command asked for can't run now: what was open when it was asked isn't any more.
 #[derive(Clone, Copy, PartialEq)]
 enum Gone {
@@ -2662,6 +2675,9 @@ mod tests {
         app.reads_off_frame = true;
         crate::analysispane::georef_turn_typed(&mut app, "30");
         assert_eq!(crate::analysispane::georef_scan_turn(&app), 30.0, "the turn asked, while it runs");
+        // Any other change to the session while it waits (the revision moves on) leaves the turn asked as it was.
+        app.session.run("map.basemap", &json!({"name": "ocean"})).unwrap();
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 30.0, "an unrelated change doesn't end the wait");
         crate::analysispane::georef_turn_typed(&mut app, "0");
         landed(&mut app, 120);
         assert_eq!(app.workflow.error, None);

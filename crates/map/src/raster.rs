@@ -3306,8 +3306,11 @@ fn placed(raster: Raster, placement: Option<ScanPlacement>) -> rustgis_data::Res
             }
             let laid = raster.into_saved_scan(bbox, exif)?;
             let laid = match turn {
-                Some(turn) => laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?,
-                None => laid,
+                // A whole round is no turn, as the command and the capability read it.
+                Some(turn) if !matches!(turn.rem_euclid(360.0), 0.0 | 360.0) => {
+                    laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?
+                }
+                _ => laid,
             };
             match georef {
                 // Its file's scale and offset come after the read, so the fit would be made on stored values: not
@@ -9393,5 +9396,21 @@ mod tests {
         assert!(super::placed(make(), placement(Some(30.0), None)).is_ok(), "turned alone");
         let both = super::placed(make(), placement(Some(30.0), Some(serde_json::json!({"transform": "affine"}))));
         assert!(both.err().is_some_and(|e| e.to_string().contains("both turned and fitted")));
+    }
+
+    /// #5932: a turn of a whole round (a hand-edited project holding 0, 360 or -720) is no turn: the scan opens as laid, not
+    /// resampled onto a new grid.
+    #[test]
+    fn a_stored_whole_round_is_no_turn() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        for turn in [0.0, 360.0, -720.0] {
+            let mut r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            r.georeferenced = false;
+            let placement =
+                Some(super::ScanPlacement { bbox: [10.0, 50.0, 14.0, 52.0], turn: Some(turn), exif: None, georef: None, scaled: false });
+            let opened = super::placed(r, placement).unwrap();
+            assert_eq!(opened.turned_from(), None, "{turn}");
+        }
     }
 }
