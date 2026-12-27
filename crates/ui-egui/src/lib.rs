@@ -5401,7 +5401,7 @@ impl RustGisApp {
             && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
             && self.reads.cancel_scan_moves(layer)
         {
-            // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was left).
+            // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was cancelled).
             return Ok(json!({"cancelled": "raster.moveScan"}));
         }
         let started = self.holds.start();

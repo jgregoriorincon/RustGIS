@@ -101,9 +101,10 @@ impl Reads {
             self.cancelled.append(&mut self.waiting);
         }
     }
-    /// Undo and Redo of the scan Move Scan is on leave its Move Scans still under way or waiting (those the pane asked, none of a
-    /// task or another layer): they were asked of the scan as it was, and landing after the step went back would put the turn on
-    /// top of the undone state (#5932). Whether anything was left: such a move has no Undo step yet, so leaving it is the undo.
+    /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
+    /// pane asked, none of a task or another layer): they were asked of the scan as it was, and landing after the step went back
+    /// would put the turn on top of the undone state (#5932). Redo leaves them alone. Whether anything was left: such a move has no
+    /// Undo step yet, so leaving it is the undo.
     pub(crate) fn cancel_scan_moves(&mut self, layer: u64) -> bool {
         let belongs = |a: &Asked| a.command == "raster.moveScan" && a.relay.is_none() && a.then.is_none() && a.layer == Some(layer);
         let any = self.job.as_ref().is_some_and(|j| j.gone.is_none() && !j.control.is_cancelled() && belongs(&j.asked))
@@ -2796,6 +2797,51 @@ mod tests {
         landed(&mut app, 120);
         let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
         assert_eq!(r.turn, Some(30.0), "the turn landed");
+    }
+
+    /// #5932: Undo leaves the Move Scan still under way of the section's scan whether Move Scan is on or off (turned off, ended by an
+    /// Edit, a pick, another section): it lands later as the top step, so going back past it would put it on the undone state.
+    #[test]
+    fn undo_leaves_a_move_scan_with_move_scan_off() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        assert!(crate::analysispane::georef_move_active(&app).is_none(), "Move Scan is off");
+        let depth = app.session.undo_depth();
+        let answer = app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(answer["cancelled"], "raster.moveScan");
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, None, "the turn did not land");
+        assert_eq!(app.session.undo_depth(), depth, "no step went back");
+    }
+
+    /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every
+    /// step it asked: the cancel is not one of them.
+    #[test]
+    fn history_jump_leaves_a_move_scan_and_takes_every_step() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0], "turn": 30})).unwrap();
+        app.ui.history_jump = Some(crate::chrome::HistoryJump::undo(app.session.history_position(), 1));
+        crate::chrome::advance_history_jump(&mut app, &egui::Context::default());
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([0.0, 0.0, 4.0, 4.0], None), "the step before went back, the turn did not land");
     }
 
     /// #5932: going back from a turn with no `turn` asked reads the file again, so it runs off the frame too.
