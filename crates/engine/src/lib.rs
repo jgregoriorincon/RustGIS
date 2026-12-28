@@ -1318,11 +1318,15 @@ pub struct Session {
     /// older overlapping publish's completion can't overwrite newer `shown` state.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geolens_map_published: std::collections::HashMap<String, u64>,
-    /// The same for each dataset a map publish sent, by the map's key and the dataset's (empty for
-    /// the publish itself): one that stopped before writing the map still keeps what it sent, and
-    /// its publisher, from an older one.
+    /// The same for each map publish that landed, by the map's key, whether or not it wrote the map:
+    /// one that stopped before that still keeps its publisher from an older one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), u64>,
+    pub(crate) geolens_map_sent: std::collections::HashMap<String, u64>,
+    /// The newest publish that landed of each dataset, by its server and key, alone or with any
+    /// map. An older one landing later keeps what it sent, and its publisher. Only a map publish
+    /// that lands drops the ones no item uses any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), cmd::geolens::DatasetPublished>,
     /// The last Similar request that applied selection here, independently of external intent.
     pub(crate) similar_selected: (u64, u64),
     /// Bumped each time another project replaces this one (new, open, sample, template), however
@@ -1615,6 +1619,9 @@ pub struct Session {
     pub(crate) database_saves: Vec<String>,
     /// How many times a checkpoint was restored, for the recovery journal.
     restores: u64,
+    /// How many times `data.archiveRestore` ran, so per-step source-ID reconciliation leaves
+    /// archive-restored keys intact.
+    pub(crate) archive_restores: u64,
     /// Shared record of streamed layers left empty and editable-layer row IDs brought back by a
     /// checkpoint restore in the running command/script (#4884).
     restored_checkpoint: Option<std::sync::Arc<checkpoints::Restored>>,
@@ -1937,8 +1944,10 @@ pub(crate) fn source_id_set_bytes(rows: usize) -> usize {
 /// New features of a layer loaded for source editing never keep the key of a row it loaded (one
 /// deleted since, whose id an editing tool can hand out again): saved, they would be that row,
 /// changed. They take ids past every key instead. Layers whose rows were loaded or saved again by
-/// the command (their versions replaced) are left alone. Session-only constructions follow the
-/// final ID; a full destination cache shard rejects the command through the usual rollback.
+/// the command (their versions replaced) are left alone. Session-only constructions and newly
+/// appended insertion archive records follow the final ID; a full destination cache shard rejects
+/// the command through the usual rollback. Runs synchronously at transaction commit without a
+/// Cancel check (like checkpoint restore), copies no rows, and skips unchanged layers in O(1).
 fn fresh_source_ids(
     before: &Project,
     after: &mut Project,
@@ -1950,15 +1959,15 @@ fn fresh_source_ids(
         let map = ma.instance_id();
         let Some(mb) = before.maps.iter().find(|mb| mb.instance_id() == map) else { continue };
         for la in ma.layers.iter_mut() {
-            let Some(versions) = la.edit_versions() else { continue };
+            if la.dataset.features.is_empty() {
+                continue;
+            }
+            let Some(versions) = la.edit_versions().cloned() else { continue };
             let Some(lb) = mb.layers.iter().find(|l| l.id == la.id) else { continue };
-            let same_rows = lb.edit_versions().is_some_and(|b| b.shares(versions));
+            let same_rows = lb.edit_versions().is_some_and(|b| b.shares(&versions));
             if !same_rows || la.dataset.features.shares(&lb.dataset.features) {
                 continue;
             }
-            // A layer bound to both sources (a hand-made project) reserves both baselines' keys.
-            let also = la.postgis.as_ref().and(la.gpkg.as_ref()).map(|g| &g.versions);
-            let loaded = |id: u64| versions.get(id).is_some() || also.is_some_and(|v| v.get(id).is_some());
             let rows = &lb.dataset.features;
             rustgis_data::charge_edit_allocation(source_id_set_bytes(rows.len()));
             let mut had = std::collections::HashSet::new();
@@ -1969,32 +1978,211 @@ fn fresh_source_ids(
                 had.try_reserve(ids.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
                 had.extend(ids.iter().copied());
             }
-            let reused: Vec<usize> = (0..la.dataset.features.len())
-                .filter(|&i| la.dataset.features.row(i).is_some_and(|f| !had.contains(&f.id()) && loaded(f.id())))
-                .collect();
-            if reused.is_empty() {
-                continue;
-            }
-            // Past the largest key that isn't negative (a negative key's bits are the largest).
-            let mut next = la
-                .dataset
-                .features
-                .rows()
-                .map(|f| f.id())
-                .chain(versions.iter().map(|(k, _)| k))
-                .chain(also.into_iter().flat_map(|v| v.iter().map(|(k, _)| k)))
-                .filter(|&k| k.cast_signed() >= 0)
-                .max()
-                .unwrap_or(0);
-            let scope = (map, la.instance_id(), la.replacement_revision());
-            for i in reused {
-                next = next.saturating_add(1);
-                if let Some(old) = la.dataset.features.row(i).map(rustgis_data::RowRef::id) {
-                    constructions.rekey((scope.0, scope.1, scope.2, old), next, la.dataset.features.geometry(i))?;
-                    la.dataset.features.set_id(i, next);
+            let prev_arch = lb.design.archive.as_deref().unwrap_or(&[]);
+            reconcile_layer_source_ids(map, la, versions, had, prev_arch.len(), prev_arch.last(), constructions)?;
+        }
+    }
+    Ok(())
+}
+
+fn archive_new_start(
+    arch: &[rustgis_map::design::ArchiveEntry],
+    prev_len: usize,
+    prev_last: Option<&rustgis_map::design::ArchiveEntry>,
+) -> usize {
+    if prev_len == 0 {
+        return 0;
+    }
+    if arch.len() >= prev_len && arch.get(prev_len - 1) == prev_last {
+        prev_len
+    } else {
+        prev_last.and_then(|last| arch.iter().rposition(|e| e == last).map(|pos| pos + 1)).unwrap_or(0)
+    }
+}
+
+fn reconcile_layer_source_ids(
+    map: u64,
+    la: &mut rustgis_map::Layer,
+    versions: rustgis_map::source::Versions,
+    mut had: std::collections::HashSet<u64>,
+    prev_archive_len: usize,
+    prev_archive_last: Option<&rustgis_map::design::ArchiveEntry>,
+    constructions: &mut construction::Cache,
+) -> Result<(), String> {
+    // A layer bound to both sources (a hand-made project) reserves both baselines' keys.
+    let also = la.postgis.as_ref().and(la.gpkg.as_ref()).map(|g| g.versions.clone());
+    let loaded = |id: u64| versions.get(id).is_some() || also.as_ref().is_some_and(|v| v.get(id).is_some());
+    // Removing each matched key from `had` ensures a duplicate row that inherited an
+    // already-live loaded key (such as `-1` / `u64::MAX` via `saturating_add`) is also
+    // rekeyed while the original row keeps its key. This relies on original rows coming
+    // before newly added rows in table order (all feature insertion paths append at the
+    // end).
+    let reused: Vec<usize> = (0..la.dataset.features.len())
+        .filter(|&i| la.dataset.features.row(i).is_some_and(|f| !had.remove(&f.id()) && loaded(f.id())))
+        .collect();
+    if reused.is_empty() {
+        return Ok(());
+    }
+    // Past the largest non-negative key (a negative key's bits sit above `i64::MAX`),
+    // staying below `i64::MAX` so batch allocators (`free_ids`) keep room when possible;
+    // when no key fits above them, pick unused positive keys above the layer's floor.
+    let floor = la.dataset.features.id_floor();
+    let max_signed = i64::MAX.unsigned_abs();
+    let mut next = la
+        .dataset
+        .features
+        .rows()
+        .map(|f| f.id())
+        .chain(versions.iter().map(|(k, _)| k))
+        .chain(also.iter().flat_map(|v| v.iter().map(|(k, _)| k)))
+        .filter(|&k| k.cast_signed() >= 0)
+        .max()
+        .unwrap_or(0)
+        .max(floor.min(max_signed));
+    let needed = reused.len();
+    let mut live: Option<std::collections::HashSet<u64>> = None;
+    let mut low = floor.saturating_add(1);
+    let mut archive_inserts: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+    if let Some(arch) = la.design.archive.as_deref() {
+        let start = archive_new_start(arch, prev_archive_len, prev_archive_last);
+        let added = arch.get(start..).unwrap_or_default();
+        let insert_count = added.iter().filter(|e| e.before.is_none()).count();
+        if insert_count > 0 {
+            archive_inserts.try_reserve(insert_count).map_err(|e| format!("could not reserve archive IDs: {e}"))?;
+            for (offset, entry) in added.iter().enumerate() {
+                if entry.before.is_none() {
+                    archive_inserts.entry(entry.id).or_default().push(start + offset);
                 }
             }
         }
+    }
+    let scope = (map, la.instance_id(), la.replacement_revision());
+    for i in reused {
+        let fresh = if next < max_signed - 1 {
+            next += 1;
+            next
+        } else {
+            let live = match &mut live {
+                Some(set) => set,
+                None => {
+                    let rows = &la.dataset.features;
+                    rustgis_data::charge_edit_allocation(source_id_set_bytes(rows.len().saturating_add(needed)));
+                    let mut set = std::collections::HashSet::new();
+                    set.try_reserve(rows.len().saturating_add(needed)).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
+                    set.extend(rows.rows().map(|f| f.id()));
+                    live.insert(set)
+                }
+            };
+            while low <= max_signed && (loaded(low) || live.contains(&low)) {
+                low += 1;
+            }
+            if low > max_signed {
+                return Err(format!("{}: no unused row ids are left", la.name));
+            }
+            let id = low;
+            live.insert(id);
+            low += 1;
+            id
+        };
+        if let Some(old) = la.dataset.features.row(i).map(rustgis_data::RowRef::id) {
+            constructions.rekey((scope.0, scope.1, scope.2, old), fresh, la.dataset.features.geometry(i))?;
+            la.dataset.features.set_id(i, fresh);
+            // Pop the newest matching insertion record so an earlier insert/delete of the
+            // same key within the archive window stays untouched.
+            if let Some(idx) = archive_inserts.get_mut(&old).and_then(Vec::pop)
+                && let Some(entry) = la.design.archive.as_mut().and_then(|arch| arch.get_mut(idx))
+            {
+                entry.id = fresh;
+                entry.after = la.dataset.features.row(i).map(rustgis_data::RowRef::to_feature);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Floor ceiling that leaves ample room below `i64::MAX` for both single inserts and batch paste
+/// (`free_ids`) without risking wrap into negative keys. Layers with any loaded key above this
+/// (near `i64::MAX`, or negative) reconcile per step via [`reconcile_high_source_keys`] instead.
+const SOURCE_KEY_FLOOR_LIMIT: u64 = i64::MAX.unsigned_abs() / 2;
+
+fn layer_max_source_key(layer: &rustgis_map::Layer) -> Option<u64> {
+    [layer.postgis.as_ref().map(|p| &p.versions), layer.gpkg.as_ref().map(|g| &g.versions)]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.highest_raw_key())
+        .max()
+}
+
+/// Keeps new features of source-bound layers above every loaded key when all loaded keys lie
+/// within [`SOURCE_KEY_FLOOR_LIMIT`]. A script step needs this because [`fresh_source_ids`] at the
+/// script boundary sees only rows from before and after the whole script, where a key deleted by
+/// one step and reused by another looks kept.
+fn keep_source_floors(project: &mut Project) {
+    for l in project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+        if let Some(key) = layer_max_source_key(l)
+            && key <= SOURCE_KEY_FLOOR_LIMIT
+        {
+            l.dataset.features.keep_ids_above(key);
+        }
+    }
+}
+
+/// Compact pre-step state for a single source-bound layer whose loaded keys exceed
+/// [`SOURCE_KEY_FLOOR_LIMIT`]. Holds only the row IDs, `Arc`-shared baseline pointer and archive
+/// tail marker, avoiding any `Project`, `Features` (which would force `Arc::make_mut` table
+/// copies) or full `Design::archive` clone.
+struct HighKeyBefore {
+    map: u64,
+    layer: u32,
+    versions: rustgis_map::source::Versions,
+    had: std::collections::HashSet<u64>,
+    archive_len: usize,
+    archive_last: Option<rustgis_map::design::ArchiveEntry>,
+}
+
+/// Captures compact pre-step state only for source-bound layers with loaded keys above
+/// [`SOURCE_KEY_FLOOR_LIMIT`] (near `i64::MAX`, or negative). Returns an empty `Vec` with zero
+/// allocations for ordinary layers.
+fn capture_high_source_keys(project: &Project) -> Result<Vec<HighKeyBefore>, String> {
+    let mut captured = Vec::new();
+    for map in &project.maps {
+        let map_id = map.instance_id();
+        for layer in &map.layers {
+            if !layer_max_source_key(layer).is_some_and(|k| k > SOURCE_KEY_FLOOR_LIMIT) {
+                continue;
+            }
+            let Some(versions) = layer.edit_versions().cloned() else { continue };
+            let rows = &layer.dataset.features;
+            rustgis_data::charge_edit_allocation(source_id_set_bytes(rows.len()));
+            let mut had = std::collections::HashSet::new();
+            had.try_reserve(rows.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
+            had.extend(rows.rows().map(|f| f.id()));
+            let (archive_len, archive_last) = layer.design.archive.as_deref().map_or((0, None), |arch| (arch.len(), arch.last().cloned()));
+            captured.push(HighKeyBefore { map: map_id, layer: layer.id, versions, had, archive_len, archive_last });
+        }
+    }
+    Ok(captured)
+}
+
+/// Reconciles source IDs after a mutating script step for the high-key layers captured by
+/// [`capture_high_source_keys`]. Runs synchronously at step commit without a Cancel check and
+/// touches only those captured layers.
+fn reconcile_high_source_keys(
+    before: &mut Vec<HighKeyBefore>,
+    after: &mut Project,
+    constructions: &mut construction::Cache,
+) -> Result<(), String> {
+    for prev in before.drain(..) {
+        let Some(ma) = after.maps.iter_mut().find(|m| m.instance_id() == prev.map) else { continue };
+        let Some(la) = ma.layers.iter_mut().find(|l| l.id == prev.layer) else { continue };
+        if la.dataset.features.is_empty() {
+            continue;
+        }
+        let Some(versions) = la.edit_versions().cloned() else { continue };
+        if !prev.versions.shares(&versions) {
+            continue;
+        }
+        reconcile_layer_source_ids(prev.map, la, versions, prev.had, prev.archive_len, prev.archive_last.as_ref(), constructions)?;
     }
     Ok(())
 }
@@ -2231,6 +2419,8 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             geolens_map_published: std::collections::HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            geolens_map_sent: std::collections::HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             geolens_datasets_published: std::collections::HashMap::new(),
             similar_selected: (0, 0),
             opened: 0,
@@ -2356,6 +2546,7 @@ impl Session {
             user_steps: 0,
             database_saves: Vec::new(),
             restores: 0,
+            archive_restores: 0,
             restored_checkpoint: None,
             published_syncs: Vec::new(),
             actor: None,
@@ -3334,8 +3525,7 @@ impl Session {
     }
 
     /// Resolves only existing edit contracts, never an Inputs dependency as a write target.
-    /// Selection-wide commands retain their existing active-layer preflight, except Delete, which is
-    /// judged by the layers it deletes from.
+    /// A command that edits the selection is judged by the layers it edits, not the active one.
     fn edit_preflight_target(
         &self,
         spec: &CommandSpec,
@@ -3353,6 +3543,27 @@ impl Session {
         if spec.id == "edit.delete" {
             // Every layer's selected features go: one read in place among them refuses it.
             return Ok(self.map().layers.iter().find(|l| !l.selection.is_empty() && l.is_streamed()).map(|l| l.id));
+        }
+        // Cut takes one layer's selection (#6053).
+        if spec.id == "edit.cut" {
+            return Ok(cmd::clipboard::source_from(self, active));
+        }
+        // These change every layer's selection, or the one layer that holds it.
+        if matches!(
+            spec.id,
+            "edit.move"
+                | "edit.rotate"
+                | "edit.scale"
+                | "edit.flip"
+                | "edit.merge"
+                | "edit.explode"
+                | "edit.split"
+                | "edit.cutPolygon"
+                | "edit.reshape"
+        ) {
+            let edited = || Self::selection_edited(self.map(), spec.id);
+            let target = edited().find(|l| l.is_streamed()).or_else(|| edited().next());
+            return Ok(target.map(|l| l.id));
         }
         if spec.mutates && edits_features(spec.id) {
             let p = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
@@ -3378,13 +3589,13 @@ impl Session {
         if let Some(why) = blocked {
             return Err(self.condition_error(spec, params, why));
         }
-        let target = self.edit_preflight_target(spec, params, named, active, table)?;
+        // The layer active as the command runs: a named one, for the step.
+        let runs_on = if matches!(params.get("layer"), Some(Value::String(_) | Value::Number(_))) { named.or(active) } else { active };
+        let target = self.edit_preflight_target(spec, params, named, runs_on, table)?;
         if let Some(error) = self.streamed_edit(spec.id, spec.mutates, spec.label, target) {
             return Err(error);
         }
-        if matches!(params.get("layer"), Some(Value::String(_) | Value::Number(_))) {
-            self.active_layer = named.or(active);
-        }
+        self.active_layer = runs_on;
         Ok(())
     }
 
@@ -3435,6 +3646,21 @@ impl Session {
         self.table_index(params).ok().and_then(|i| self.project.tables.get(i)).map(|t| t.id)
     }
 
+    /// The layers whose selection command `id`, one that edits every layer's, changes: Rotate and
+    /// Scale leave points as they are, and Flip changes only lines.
+    fn selection_edited<'a>(map: &'a rustgis_map::Map, id: &'a str) -> impl Iterator<Item = &'a rustgis_map::Layer> {
+        map.layers.iter().filter(move |l| {
+            !l.is_raster()
+                && l.selection.iter().any(|r| match (id, l.dataset.features.geometry(*r)) {
+                    ("edit.rotate" | "edit.scale", g) => !matches!(g, None | Some(rustgis_data::Geometry::Point(_))),
+                    ("edit.flip", g) => matches!(g, Some(rustgis_data::Geometry::Line(_))),
+                    // A row without a geometry has nowhere to move from.
+                    ("edit.move", g) => g.is_some(),
+                    _ => true,
+                })
+        })
+    }
+
     /// Why a command can't run on `layer`: it edits features, and the layer is read in place from
     /// its file, whose next read would lose the edit.
     pub(crate) fn streamed_edit(&self, id: &str, mutates: bool, label: &str, layer: Option<u32>) -> Option<String> {
@@ -3455,8 +3681,8 @@ impl Session {
     /// A command run by another (a script's, a task's step) isn't checked: its history belongs to
     /// the command running it, which may still roll back. A table edit the desktop runs in the
     /// background is checked when its work starts ([`cmd::reads::ReadAhead::refresh_table_input`]).
-    /// An edit of several layers is measured by the one it names (except Delete, which sums every
-    /// selected layer), and memory outside the project
+    /// An edit of several layers is measured by the one it names (except Delete, Move, Rotate, Scale
+    /// and Flip, which sum the layers they change), and memory outside the project
     /// (results, caches, the clipboard) is left to the quarter [`rustgis_data::memory::usable`]
     /// keeps free.
     pub(crate) fn room_for_edit(
@@ -3476,12 +3702,14 @@ impl Session {
         {
             return Ok(None);
         }
-        let (name, full_copy, why, prepared_column_bytes) = if id == "edit.delete" && table.is_none() {
+        // These change several layers at once, and copy the rows of each.
+        let several = matches!(id, "edit.delete" | "edit.move" | "edit.rotate" | "edit.scale" | "edit.flip");
+        let (name, full_copy, why, prepared_column_bytes) = if several && table.is_none() {
             let mut full_copy: u64 = 0;
             let mut count = 0usize;
             let mut name = String::new();
-            for l in &self.project.map().layers {
-                if l.selection.is_empty() || l.is_streamed() {
+            for l in Self::selection_edited(self.project.map(), id) {
+                if l.is_streamed() {
                     continue;
                 }
                 full_copy = full_copy.saturating_add(self.undo_memory.rows_bytes(&l.dataset.features));
@@ -3754,7 +3982,33 @@ impl Session {
         let outer = std::mem::take(&mut self.request_only);
         // Once the account holds an edit, nothing a step does changes it: no need to measure.
         let before = (!self.shared_steps.edited).then(|| self.restored());
-        let step = |s: &mut Session| if spec.atomic { s.savepoint(spec.label, run) } else { run(s) };
+        // Raising `id_floor` monotonically before any savepoint is intentional: keeping the floor
+        // after a rolled-back step only raises the allocator lower bound and cannot cause collisions.
+        if spec.mutates {
+            keep_source_floors(&mut self.project);
+        }
+        let mut high_before = if spec.mutates {
+            match capture_high_source_keys(&self.project) {
+                Ok(captured) => captured,
+                Err(error) => {
+                    self.request_only = outer;
+                    return Err(error);
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let restores = self.restores;
+        let archive_restores = self.archive_restores;
+        let run_checked = |s: &mut Session| {
+            let res = run(s);
+            if res.is_ok() && !s.request_only && s.restores == restores && s.archive_restores == archive_restores && !high_before.is_empty()
+            {
+                reconcile_high_source_keys(&mut high_before, &mut s.project, &mut s.constructions)?;
+            }
+            res
+        };
+        let step = |s: &mut Session| if spec.atomic { s.savepoint(spec.label, run_checked) } else { run_checked(s) };
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(self)));
         let unchanged = std::mem::replace(&mut self.request_only, outer);
         let moved = before.is_some_and(|before| self.restored() != before);
@@ -3797,6 +4051,7 @@ impl Session {
         let trust = (self.trusted_tasks.clone(), self.trusted_models.clone(), self.trusted_notebooks.clone());
         let state = self.state;
         let start_user_steps = self.user_steps;
+        let start_archive_restores = self.archive_restores;
         let saved_restored = self.restored_checkpoint.clone();
         // The merge key asked for applies to this command only, whatever it does; and to a
         // command run by itself, not to those it runs.
@@ -3867,7 +4122,7 @@ impl Session {
                 let source_ids = self.restored_checkpoint.as_deref().map_or(&[][..], |r| &r.source_ids);
                 match edited_streamed(snap, &self.project, empty_streamed) {
                     Some(name) => Err(streamed_refusal(label, &name)),
-                    None if self.request_only => res,
+                    None if self.request_only || self.archive_restores != start_archive_restores => res,
                     None => fresh_source_ids(snap, &mut self.project, source_ids, &mut self.constructions).and(res),
                 }
             }
@@ -5452,15 +5707,8 @@ impl Session {
         }
     }
 
-    /// Says, once, the legends just read that give a class a text (#5196), which is kept and not
-    /// drawn.
-    pub(crate) fn say_class_texts_undrawn(&mut self, legends: usize) {
-        let count = u32::try_from(legends).unwrap_or(u32::MAX);
-        self.notify_counted(Some(rustgis_data::loss::LossCode::DroppedLegendDetail), crate::project::CLASS_TEXTS_UNDRAWN, count);
-    }
-
-    /// [`Session::say_styles_unread`], [`Session::say_halos_unread`],
-    /// [`Session::say_turns_dropped`] and [`Session::say_class_texts_undrawn`] of the project just read.
+    /// [`Session::say_styles_unread`], [`Session::say_halos_unread`] and
+    /// [`Session::say_turns_dropped`] of the project just read.
     pub(crate) fn say_unread_styles(&mut self) {
         let legends = std::mem::take(&mut self.project.styles_unread);
         self.say_styles_unread(legends);
@@ -5468,8 +5716,6 @@ impl Session {
         self.say_halos_unread(&layouts);
         let layouts = std::mem::take(&mut self.project.turns_dropped);
         self.say_turns_dropped(&layouts);
-        let legends = std::mem::take(&mut self.project.class_texts_undrawn);
-        self.say_class_texts_undrawn(legends);
     }
 
     /// Counts a notice that remains true after rollback. Only static templates with `{n}` enter

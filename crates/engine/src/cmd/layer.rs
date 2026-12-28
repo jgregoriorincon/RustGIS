@@ -4030,8 +4030,13 @@ type KmlRead = Result<KmlFile, String>;
 /// A KML or KMZ read from its file: the full path, the layers, the ground overlays drawn or, with a
 /// layer picked, left out, and the file's version as it was read.
 #[cfg(not(target_arch = "wasm32"))]
-type KmlFile =
-    (String, Vec<rustgis_data::kml::Layer>, Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>, rustgis_data::kml::Stamp);
+type KmlFile = (
+    String,
+    Vec<rustgis_data::kml::Layer>,
+    Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>,
+    rustgis_data::kml::Stamp,
+    Option<String>,
+);
 
 /// The key Add Data's read of the KML or KMZ at `path` from its file is taken by.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4061,13 +4066,25 @@ fn read_kml_file(p: &Value, path: &str) -> KmlRead {
         Ok(found) if !picked => Ok(draw_overlays(&full, found, true, Some(room)).map_err(|e| e.to_string())?),
         found => Err(found),
     };
-    Ok((full, read.layers, overlays, read.stamp))
+    Ok((full, read.layers, overlays, read.stamp, read.unread_links))
 }
 
 /// Adds the layers and ground overlays of a KML or KMZ read from its file, as [`add_layers`]
 /// adds those of one read whole.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _): KmlFile) -> CmdResult {
+fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, unread_links): KmlFile) -> CmdResult {
+    if let Some(said) = unread_links {
+        if layers.is_empty() && !matches!(&overlays, Ok((drawn, _)) if !drawn.is_empty()) {
+            // Refused with why, as a failed add's notices are withdrawn.
+            let why = match &overlays {
+                Ok((_, Some(note))) => format!("; {note}"),
+                Err(Err(e)) => format!("; its ground overlays (pictures) couldn't be read either: {e}"),
+                _ => String::new(),
+            };
+            return Err(format!("{full}: nothing to draw: {said}{why}"));
+        }
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, format!("{full}: {said}").into());
+    }
     let overlays = match overlays {
         Ok(drawn) => say_overlays(s, drawn),
         Err(found) => {
@@ -4156,27 +4173,45 @@ fn is_city_model_path(path: &str) -> bool {
 /// A zip within what its record hashes (`provenance::DIGEST_MAX`) is read whole as before, so its
 /// record keeps the digest of the bytes read and its notices come at once; none so small unpacks
 /// to the size worth unpacking.
+/// With a layer picked (`"layer"`), no other Shapefile is parsed: a small zip is read whole with
+/// the pick ([`rustgis_data::io::read_zip_layers_picked`]), and a large one is read in place even
+/// with `"stream": false`, the picked Shapefile then read whole from the archive.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_zip_layers_path(p: &Value, path: &str) -> ZipLayersRead {
     let large = std::fs::metadata(path).is_ok_and(|m| m.len() > rustgis_data::provenance::DIGEST_MAX as u64);
     let stream = b(p, "stream");
-    if !large || stream == Some(false) {
-        let (full, mut reads) = read_layers_file(p, path)?;
-        // Said once, on the first layer: what a zip says of itself goes with whichever is added.
-        if stream == Some(true)
-            && let Some(first) = reads.first_mut()
-        {
-            first.report.messages.push(rustgis_data::loss::Note::plain(format!(
+    // Only the layer picked is unpacked or read, the zip's other Shapefiles named.
+    let pick = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty());
+    let crs = || ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose();
+    // Said once, on the first layer: what a zip says of itself goes with whichever is added.
+    let whole_said = |full: &str, first: Option<&mut rustgis_data::io::ZipLayerRead>| {
+        if let (Some(true), Some(first)) = (stream, first) {
+            first.messages_mut().push(rustgis_data::loss::Note::plain(format!(
                 "{full}: read whole, not linked: it is {} MiB or less",
                 rustgis_data::provenance::DIGEST_MAX >> 20
             )));
         }
-        return Ok((full, reads.into_iter().map(|r| rustgis_data::io::ZipLayerRead::Whole(Box::new(r))).collect()));
+    };
+    if !large && let Some(want) = pick {
+        // Read whole, as [`read_layers_file`] reads it, so its record keeps the digest.
+        let (full, bytes) = read_archive(path)?;
+        let mut reads =
+            rustgis_data::io::read_zip_layers_picked(&full, &bytes, &zip_options(p, crs()?)?, dbf_encoding(p)?.as_deref(), want)
+                .map_err(|e| e.to_string())?;
+        whole_said(&full, reads.first_mut());
+        return Ok((full, reads));
     }
-    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose()?;
+    // A layer picked of a large zip read whole goes through the read below, never unpacked.
+    if !large || (stream == Some(false) && pick.is_none()) {
+        let (full, reads) = read_layers_file(p, path)?;
+        let mut reads: Vec<_> = reads.into_iter().map(|r| rustgis_data::io::ZipLayerRead::Whole(Box::new(r))).collect();
+        whole_said(&full, reads.first_mut());
+        return Ok((full, reads));
+    }
+    let crs = crs()?;
     let file = rustgis_data::provenance::open(path).map_err(|e| file_io_error(path, e))?;
     let full = std::path::absolute(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
-    let stream_opts = rustgis_data::io::ZipStreamOptions { stream, stream_above: rustgis_map::source::STREAM_ABOVE };
+    let stream_opts = rustgis_data::io::ZipStreamOptions { stream, stream_above: rustgis_map::source::STREAM_ABOVE, pick };
     let reads =
         rustgis_data::io::read_zip_layers_file_in_place(&full, &file, &zip_options(p, crs)?, dbf_encoding(p)?.as_deref(), stream_opts)
             .map_err(|e| e.to_string())?;
@@ -5360,6 +5395,12 @@ pub(crate) fn add_layers(
     let reads = match crs.filter(|_| landxml) {
         _ if lower.ends_with(".zip") => {
             let crs = crs.map(|text| super::parse_crs(s, text)).transpose()?;
+            // Only the layer picked is read, the zip's other Shapefiles named.
+            if let Some(want) = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty()) {
+                let reads = rustgis_data::io::read_zip_layers_picked(file_name, bytes, &zip_options(p, crs)?, encoding, want)
+                    .map_err(|e| e.to_string())?;
+                return add_picked_zip(s, p, file_name, reads, zoom);
+            }
             rustgis_data::io::read_zip_layers_with_encoding(file_name, bytes, &zip_options(p, crs)?, encoding).map_err(|e| e.to_string())?
         }
         // A city model (CityJSON or CityGML) with a coordinate system given, which takes the place
@@ -5380,7 +5421,12 @@ pub(crate) fn add_layers(
         None => match rustgis_data::io::read_layers(file_name, bytes) {
             Ok(r) => r,
             // A document of overlays only.
-            Err(_) if !overlays.is_empty() => Vec::new(),
+            Err(_) if !overlays.is_empty() => {
+                if let Some(note) = kml.then(|| rustgis_data::kml::network_links_note(file_name, bytes)).flatten() {
+                    s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, note.text.into());
+                }
+                Vec::new()
+            }
             Err(e) => return Err(e.to_string()),
         },
     };
@@ -5406,7 +5452,7 @@ fn add_picked(
     if let Some(want) = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty()) {
         let names: Vec<String> = reads.iter().map(|r| r.dataset.name.clone()).collect();
         // By its full name or its last word ("tracks" for "walk tracks").
-        let pick = |n: &str| n.eq_ignore_ascii_case(want) || n.rsplit(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(want));
+        let pick = |n: &str| rustgis_data::io::picks_layer(n, want);
         let file_wide = file_wide_notes(&reads, &pick, whole, file_name);
         // What a zip says of itself (members skipped, overlays not drawn) sits on its first layer,
         // named by the zip: it goes with whichever layer is picked.
@@ -5491,8 +5537,9 @@ fn carry_file_wide(reads: &mut [rustgis_data::io::LayerRead], file_wide: Vec<(Op
 
 /// Adds a local zip's layers: those read whole as [`add_picked`] adds them, and each Shapefile
 /// unpacked to be read in place as an open source ([`add_source_with`]), saved by the zip's path
-/// and its member's name (never the private folder it was unpacked into).
-#[cfg(not(target_arch = "wasm32"))]
+/// and its member's name (never the private folder it was unpacked into). A Shapefile that isn't
+/// the layer picked ([`ZipLayerRead::Unpicked`](rustgis_data::io::ZipLayerRead::Unpicked)) is only
+/// named, and what the zip says of itself still said. The browser unpacks none.
 fn add_picked_zip(
     s: &mut Session,
     p: &Value,
@@ -5501,36 +5548,63 @@ fn add_picked_zip(
     zoom: Option<bool>,
 ) -> CmdResult {
     use rustgis_data::io::ZipLayerRead;
+    #[cfg(not(target_arch = "wasm32"))]
     use rustgis_data::source::FeatureSource as _;
-    let (mut unpacked, mut whole) = (Vec::new(), Vec::new());
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut unpacked = Vec::new();
+    // The browser unpacks none.
+    #[cfg(target_arch = "wasm32")]
+    let unpacked: Vec<std::convert::Infallible> = Vec::new();
+    let (mut whole, mut unpicked) = (Vec::new(), Vec::new());
+    // Every layer's name, in the zip's order, for a pick that matches none.
+    let mut names: Vec<String> = Vec::new();
     for read in reads {
         match read {
-            ZipLayerRead::Whole(layer) => whole.push(*layer),
-            ZipLayerRead::Streamed(layer) => unpacked.push(*layer),
+            ZipLayerRead::Whole(layer) => {
+                names.push(layer.dataset.name.clone());
+                whole.push(*layer);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ZipLayerRead::Streamed(layer) => {
+                names.push(layer.source.info().name.clone());
+                unpacked.push(*layer);
+            }
+            // Not the layer picked: never read, only named.
+            ZipLayerRead::Unpicked { name, notes } => {
+                names.push(name);
+                unpicked.push(notes);
+            }
         }
     }
-    if unpacked.is_empty() {
+    if unpacked.is_empty() && unpicked.is_empty() {
         return add_picked(s, p, file_name, whole, false, Vec::new(), zoom);
     }
     // What the zip says of itself (members skipped and the like) is said once, whichever layers
     // are added.
     let prefix = format!("{file_name}: ");
-    let mut wide: Vec<rustgis_data::loss::Note> = unpacked.iter_mut().flat_map(|u| std::mem::take(&mut u.extra_notes).into_vec()).collect();
+    let mut wide: Vec<rustgis_data::loss::Note> = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    wide.extend(unpacked.iter_mut().flat_map(|u| std::mem::take(&mut u.extra_notes).into_vec()));
+    wide.extend(unpicked.into_iter().flat_map(|notes| notes.into_vec()));
     for read in &mut whole {
         wide.extend(read.report.messages.iter().filter(|n| n.text.starts_with(&prefix)).cloned());
         read.report.messages.retain(|n| !n.text.starts_with(&prefix));
     }
     let mut q = p.clone();
     if let Some(want) = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty()) {
-        let names: Vec<String> =
-            unpacked.iter().map(|u| u.source.info().name.clone()).chain(whole.iter().map(|r| r.dataset.name.clone())).collect();
         // By its full name or its last word, as [`add_picked`] picks.
-        let pick = |n: &str| n.eq_ignore_ascii_case(want) || n.rsplit(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(want));
+        let pick = |n: &str| rustgis_data::io::picks_layer(n, want);
         let file_wide = file_wide_notes(&whole, &pick, false, file_name);
+        #[cfg(not(target_arch = "wasm32"))]
         unpacked.retain(|u| pick(&u.source.info().name));
         whole.retain(|r| pick(&r.dataset.name));
         if unpacked.is_empty() && whole.is_empty() {
-            return Err(format!("{file_name}: no layer '{want}' (layers: {})", names.join(", ")));
+            let more = names.len().saturating_sub(rustgis_data::io::MAX_ZIP_LAYERS);
+            names.truncate(rustgis_data::io::MAX_ZIP_LAYERS);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            // Why members were left out: the layer wanted may be one of them.
+            let why: String = wide.iter().map(|n| format!("; {}", n.text.strip_prefix(&prefix).unwrap_or(&n.text))).collect();
+            return Err(format!("{file_name}: no layer '{want}' (layers: {}{more}){why}", names.join(", ")));
         }
         for kept in &mut whole {
             // The first layer's report has the whole file's losses: say only the picked one's.
@@ -5549,6 +5623,7 @@ fn add_picked_zip(
     // Layer ids are each map's: a local engineering drawing lands on a map of its own (#1971).
     let before: std::collections::HashSet<(usize, u32)> =
         s.project.maps.iter().enumerate().flat_map(|(m, map)| map.layers.iter().map(move |l| (m, l.id))).collect();
+    #[cfg(not(target_arch = "wasm32"))]
     for layer in unpacked {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let name = layer.source.info().name.clone();
@@ -16716,6 +16791,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #6053: a document of NetworkLinks says they aren't read, alone or beside ground
+    /// overlays, read whole or from its file; without them nothing is said.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unread_network_links_are_said_without_a_layer() {
+        let dir = std::env::temp_dir().join(format!("rustgis-kml-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("links.kml");
+        let link = "<NetworkLink><Link><href>other.kml</href></Link></NetworkLink>";
+        let overlay = "<GroundOverlay><name>Over</name><Icon><href>red.png</href></Icon><LatLonBox><north>41</north><south>40</south><east>11</east><west>10</west></LatLonBox></GroundOverlay>";
+        let mut red = tiny_skia::Pixmap::new(8, 8).unwrap();
+        red.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        std::fs::write(dir.join("red.png"), red.encode_png().unwrap()).unwrap();
+        let p = json!({"path": path.to_str().unwrap()});
+        let said = "1 link to another KML file (NetworkLink) was left out; the file it names isn't read";
+        for above in [u64::MAX, 0] {
+            rustgis_data::kml::with_reads_from_file_above(above, || {
+                let add = |body: String| {
+                    std::fs::write(&path, format!(r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"#))
+                        .unwrap();
+                    let mut s = Session::new(crate::Project::default());
+                    let ran = s.run("layer.addData", &p);
+                    let losses: Vec<String> = s
+                        .notices
+                        .iter()
+                        .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedElement))
+                        .map(|n| n.text.to_string())
+                        .collect();
+                    (ran, losses)
+                };
+                let (ran, _) = add(link.to_string());
+                let e = ran.unwrap_err();
+                assert!(e.ends_with(&format!("nothing to draw: {said}")), "{above}: {e}");
+                let (ran, losses) = add(format!("{link}{overlay}"));
+                ran.unwrap();
+                assert!(losses.len() == 1 && losses[0].ends_with(said), "{above}: {losses:?}");
+                // An extension's link isn't one the reader counts.
+                let (ran, losses) = add(format!("{link}<ExtendedData>{link}</ExtendedData>{overlay}"));
+                ran.unwrap();
+                assert!(losses.len() == 1 && losses[0].ends_with(said), "{above}: {losses:?}");
+                // An overlay that can't be drawn: refused, still with why.
+                let (ran, _) = add(format!("{link}{}", overlay.replace("red.png", "gone.png")));
+                let e = ran.unwrap_err();
+                assert!(e.contains(&format!("nothing to draw: {said}")), "{above}: {e}");
+                let (ran, losses) = add(overlay.to_string());
+                ran.unwrap();
+                assert!(losses.is_empty(), "{above}: {losses:?}");
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Overlays left out for their pictures' size are said, with the budget; none, nothing said.
     #[test]
     fn overlays_left_out_for_their_pictures_are_said_and_none_otherwise() {
@@ -18645,6 +18772,76 @@ mod geodatabase_tests {
         Ok(zip)
     }
 
+    /// A layer picked of a zip read whole (a large one with "stream": false, a small one, one
+    /// given as bytes) is the only Shapefile parsed: another whose `.shp` can't be parsed, though
+    /// whole in the zip, is only named, while read without a pick it is parsed and said; a pick
+    /// that matches none still lists it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_layer_picked_of_a_zip_read_whole_leaves_the_other_shapefiles_unparsed() {
+        use base64::Engine;
+        use rustgis_data::GeometryType::Polygon;
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-zip-pick-whole-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        // A `.dbf` beside a `.shp` that is no Shapefile: whole in the zip, refused when parsed.
+        let mut table = rustgis_data::Dataset::new("t", Polygon, vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)]);
+        let ring = vec![
+            rustgis_geom::Coord::new(0.0, 0.0),
+            rustgis_geom::Coord::new(1.0, 0.0),
+            rustgis_geom::Coord::new(0.0, 1.0),
+            rustgis_geom::Coord::new(0.0, 0.0),
+        ];
+        table.push(Some(rustgis_data::Geometry::Polygon(vec![vec![ring]])), vec![rustgis_data::Value::Int(1)]);
+        rustgis_data::io::write_path(&table, &dir.0.join("t.shp")).unwrap();
+        let dbf = std::fs::read(dir.0.join("t.dbf")).unwrap();
+        let junk = vec![("junk.shp".to_string(), vec![0x5a_u8; 300]), ("junk.dbf".to_string(), dbf)];
+        let large = padded_zip(&dir.0, "large.zip", &[("area", Polygon, None)], junk.clone()).unwrap();
+        assert!(std::fs::metadata(&large).unwrap().len() > rustgis_data::provenance::DIGEST_MAX as u64);
+        // The same without the padding, from the files the large one was made of: within what a
+        // zip's record hashes.
+        let mut small_parts = junk;
+        for ext in ["shp", "shx", "dbf"] {
+            small_parts.push((format!("area.{ext}"), std::fs::read(dir.0.join(format!("area.{ext}"))).unwrap()));
+        }
+        let small = dir.0.join("small.zip");
+        std::fs::write(&small, rustgis_data::zip::write(&small_parts).unwrap()).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&small).unwrap());
+        rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
+            let ways = [
+                ("large, stream false", serde_json::json!({"path": large, "stream": false})),
+                ("small", serde_json::json!({"path": small})),
+                ("small, stream false", serde_json::json!({"path": small, "stream": false})),
+                ("bytes", serde_json::json!({"fileName": "small.zip", "data": bytes})),
+            ];
+            for (way, params) in ways {
+                let command = if params.get("data").is_some() { "layer.addDataBytes" } else { "layer.addData" };
+                let with = |layer: Option<&str>| {
+                    let mut q = params.clone();
+                    if let (Some(o), Some(layer)) = (q.as_object_mut(), layer) {
+                        o.insert("layer".into(), serde_json::json!(layer));
+                    }
+                    let mut s = crate::Session::new(crate::Project::default());
+                    let mark = s.notice_mark();
+                    let out = s.run(command, &q);
+                    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+                    let layers: Vec<String> = s.map().layers.iter().map(|l| l.name.clone()).collect();
+                    (out, said, layers)
+                };
+                // Without a pick, the other Shapefile is parsed: refused, or said.
+                let (all, said, _) = with(None);
+                assert!(all.is_err() || said.iter().any(|t| t.contains("junk")), "{way}: {all:?} {said:?}");
+                let (picked, said, layers) = with(Some("AREA"));
+                assert!(picked.is_ok(), "{way}: {picked:?}");
+                assert_eq!(layers, ["area"], "{way}");
+                assert!(!said.iter().any(|t| t.contains("junk")), "{way}: {said:?}");
+                let (missing, _, _) = with(Some("nope"));
+                let missing = missing.unwrap_err();
+                assert!(missing.contains("no layer 'nope'") && missing.contains("junk") && missing.contains("area"), "{way}: {missing}");
+            }
+        });
+    }
+
     /// A zip's layer that can't be added is said and the others still go in; none going in is the
     /// command's error; one Undo step takes out all that went in.
     #[cfg(not(target_arch = "wasm32"))]
@@ -18659,7 +18856,8 @@ mod geodatabase_tests {
         let mixed = padded_zip(&dir.0, "mixed.zip", &[("pts", Point, None)], vec![("area.geojson".into(), area.to_vec())]).unwrap();
         let read = |zip: &std::path::Path| {
             let file = std::fs::File::open(zip).unwrap();
-            let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE };
+            let opts =
+                rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE, pick: None };
             rustgis_data::io::read_zip_layers_file_in_place(zip, &file, &rustgis_data::io::CsvOptions::default(), None, opts).unwrap()
         };
         rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
@@ -18702,7 +18900,7 @@ mod geodatabase_tests {
         let zip = padded_zip(&dir.0, "both.zip", &[("pts", Point, None)], vec![("d/m.city.json".into(), model.to_string().into_bytes())])
             .unwrap();
         let file = std::fs::File::open(&zip).unwrap();
-        let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE };
+        let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE, pick: None };
         rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
             let reads =
                 rustgis_data::io::read_zip_layers_file_in_place(&zip, &file, &rustgis_data::io::CsvOptions::default(), None, opts).unwrap();
@@ -18738,7 +18936,7 @@ mod geodatabase_tests {
         let zip = padded_zip(&dir.0, "both.zip", &[("pts", Point, None)], vec![("d/m.city.json".into(), model.to_string().into_bytes())])
             .unwrap();
         let file = std::fs::File::open(&zip).unwrap();
-        let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE };
+        let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE, pick: None };
         rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
             let reads =
                 rustgis_data::io::read_zip_layers_file_in_place(&zip, &file, &rustgis_data::io::CsvOptions::default(), None, opts).unwrap();
@@ -18808,7 +19006,8 @@ mod geodatabase_tests {
         // Read as Add Data reads a large one, with "stream": true, then added without it.
         let read = |zip: &std::path::Path| {
             let file = std::fs::File::open(zip).unwrap();
-            let opts = rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE };
+            let opts =
+                rustgis_data::io::ZipStreamOptions { stream: Some(true), stream_above: rustgis_map::source::STREAM_ABOVE, pick: None };
             rustgis_data::io::read_zip_layers_file_in_place(zip, &file, &rustgis_data::io::CsvOptions::default(), None, opts).unwrap()
         };
         rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
@@ -18832,7 +19031,7 @@ mod geodatabase_tests {
                 .iter()
                 .filter_map(|r| match r {
                     ZipLayerRead::Whole(l) => Some(l.as_ref()),
-                    ZipLayerRead::Streamed(_) => None,
+                    _ => None,
                 })
                 .collect();
             assert_eq!(whole.iter().map(|l| l.dataset.name.as_str()).collect::<Vec<_>>(), ["site"], "only the drawing read whole");
@@ -18845,6 +19044,73 @@ mod geodatabase_tests {
             assert_eq!(added["layers"], serde_json::json!([s.map().layers[0].id]), "{added}");
             assert_eq!(added["onOtherMaps"][0]["layer"], serde_json::json!(s.project.maps[0].layers[0].id), "{added}");
             assert!(s.project.maps[0].layers[0].is_streamed(), "{added}");
+        });
+    }
+
+    /// A zip with a polygon engineering drawing and points unpacked, added to a map with a layer in
+    /// view, unpacked: the points go to that map and the drawing to one of its own, the result
+    /// naming each (#6016).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_zips_drawing_goes_to_its_own_map_and_the_rest_to_the_map_in_view() {
+        use rustgis_data::GeometryType::{Point, Polygon};
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-zip-drawing-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let zip = padded_zip(&dir.0, "site.zip", &[("pts", Point, None), ("site", Polygon, Some(SITE_PRJ))], Vec::new()).unwrap();
+        let existing = dir.0.join("existing.geojson");
+        std::fs::write(&existing, br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#).unwrap();
+        rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
+            let stream = true;
+            let mut s = crate::Session::new(crate::Project::default());
+            s.run("layer.addData", &serde_json::json!({"path": existing})).unwrap();
+            let added = s.run("layer.addData", &serde_json::json!({"path": zip, "stream": stream, "zoom": false})).unwrap();
+            let names = |m: &rustgis_map::Map| m.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+            let maps: Vec<Vec<String>> = s.project.maps.iter().map(names).collect();
+            assert_eq!(maps, [vec!["pts".to_string(), "existing".into()], vec!["site".into()]], "stream {stream}: {added}");
+            assert_eq!(s.project.maps[0].layers[0].is_streamed(), stream, "{added}");
+            let drawing = s.project.maps[1].layers[0].id;
+            assert_eq!((s.project.active_map, &added["layers"]), (1, &serde_json::json!([drawing])), "stream {stream}: {added}");
+            assert_eq!(added["onOtherMaps"][0]["layer"], serde_json::json!(s.project.maps[0].layers[0].id), "stream {stream}: {added}");
+        });
+    }
+
+    /// With a layer picked, a zip's other Shapefiles are only named: one layer is added, what the
+    /// zip says of itself still comes, and a pick that matches none lists every layer (#6016).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_picked_zip_layer_is_added_alone_and_the_zips_notices_still_come() {
+        use rustgis_data::GeometryType::{Point, Polygon};
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-zip-pick-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let zip = padded_zip(
+            &dir.0,
+            "two.zip",
+            &[("area", Polygon, None), ("pts", Point, None)],
+            vec![("inner.zip".into(), b"not read".to_vec())],
+        )
+        .unwrap();
+        rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
+            for stream in [true, false] {
+                let mut s = crate::Session::new(crate::Project::default());
+                let mark = s.notice_mark();
+                s.run("layer.addData", &serde_json::json!({"path": zip, "stream": stream, "layer": "PTS"})).unwrap();
+                let names: Vec<&str> = s.map().layers.iter().map(|l| l.name.as_str()).collect();
+                assert_eq!(names, ["pts"], "stream {stream}");
+                assert!(s.notices_since(mark).iter().any(|n| n.text.contains("a zip inside the zip")), "stream {stream}");
+                let missing = s.run("layer.addData", &serde_json::json!({"path": zip, "stream": stream, "layer": "nope"})).unwrap_err();
+                assert!(missing.contains("no layer 'nope' (layers: area, pts)"), "stream {stream}: {missing}");
+                // Read in place, it also says what was left out: the layer wanted may be in it.
+                assert!(!stream || missing.contains("a zip inside the zip"), "{missing}");
+            }
+            // Past the limit, the layers left unnamed are counted.
+            let names: Vec<String> = (0..35).map(|i| format!("a{i:02}")).collect();
+            let shapefiles: Vec<_> = names.iter().map(|n| (n.as_str(), Point, None)).collect();
+            let many = padded_zip(&dir.0, "many.zip", &shapefiles, Vec::new()).unwrap();
+            let mut s = crate::Session::new(crate::Project::default());
+            let missing = s.run("layer.addData", &serde_json::json!({"path": many, "layer": "nope"})).unwrap_err();
+            assert!(missing.ends_with("a30, a31 and 3 more)"), "{missing}");
         });
     }
 

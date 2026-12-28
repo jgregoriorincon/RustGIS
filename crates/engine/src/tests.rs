@@ -295,6 +295,9 @@ mod layout_page_scale;
 mod layout_publication_sources;
 #[path = "tests/map_credits.rs"]
 mod map_credits;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/transit_tools.rs"]
+mod transit_tools;
 #[path = "tests/transparent_export.rs"]
 mod transparent_export;
 
@@ -1724,6 +1727,21 @@ fn a_line_layer_is_widened_by_a_field() {
     let (text, _) = Session::new(fixture).project.saved_text(None).unwrap();
     let saved: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(saved["requires"], json!([crate::project::SIZE_BY_CAPABILITY, crate::project::LINE_WIDTH_BY_CAPABILITY]));
+}
+
+/// A layer with heights in `EPSG:4979` that 0.13.0 saved without saying what they are in opens as it
+/// was saved, and is saved so again: its heights may be from another surface, so none is made up.
+#[test]
+fn a_project_with_unrecorded_3d_heights_opens_and_saves_without_a_record() {
+    let text = include_str!("../../../schema/fixtures/heights_3d_unrecorded.rgis");
+    assert!(!text.contains("crs_block") && !text.contains("crs-block"));
+    let project = Project::from_json(text).unwrap();
+    let dataset = |p: &Project| p.maps[0].layers[0].dataset.clone();
+    let opened = dataset(&project);
+    assert_eq!((&opened.crs_block, opened.crs), (&None, Some(rustgis_data::raster::Crs::Epsg(4979))));
+    let (text, _) = Session::new(project).project.saved_text(None).unwrap();
+    assert!(!text.contains("crs_block") && !text.contains("crs-block"));
+    assert_eq!(dataset(&Project::from_json(&text).unwrap()), opened);
 }
 
 /// New mappings name their required reader capability in projects and map/layer items. Removing
@@ -19440,6 +19458,104 @@ fn a_streamed_active_layer_does_not_stop_a_delete_in_another() {
     assert_eq!(s.run("edit.delete", &Value::Null), Ok(json!({"deleted": 1})));
     assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
     let _ = std::fs::remove_file(path);
+}
+
+/// Cut and Move edit the selection, so an active layer read in place with nothing selected in it
+/// doesn't stop them, and a selected one does though it isn't active (#6053).
+#[test]
+fn cut_and_move_are_judged_by_the_layers_they_edit() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = grid_fgb("cut-move", 20);
+    let mut s = Session::new(Project::default());
+    let mut d = Dataset::new("other", GeometryType::Point, vec![]);
+    d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let other = s.map_mut().add_dataset(d);
+    let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let streamed = r["layer"].as_u64().unwrap() as u32;
+    s.map_mut().editing.settings.enabled = true;
+    // Its rows, as the map reads them.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    s.active_layer = Some(streamed);
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.cut", Value::Null)] {
+        let ran = s.run(id, &p);
+        assert!(ran.is_ok(), "{id}: {ran:?}");
+        s.active_layer = Some(streamed);
+    }
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+
+    // The others are let past the check too, to say what they need of the selection.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for id in ["edit.flip", "edit.merge", "edit.explode"] {
+        s.active_layer = Some(streamed);
+        let ran = s.run(id, &Value::Null);
+        assert!(!format!("{ran:?}").contains("read in place"), "{id}: {ran:?}");
+    }
+    s.run("edit.cut", &Value::Null).unwrap();
+
+    // Selected in the layer read in place too: refused before anything changes.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+    s.active_layer = Some(other);
+    let before = s.map().layer(other).unwrap().dataset.features.geometry(0).cloned();
+    let line = json!({"line": {"type": "LineString", "coordinates": [[0, -1], [0, 1]]}});
+    for (id, p) in [
+        ("edit.move", json!({"dx": 10, "dy": 0})),
+        ("edit.merge", Value::Null),
+        ("edit.explode", Value::Null),
+        ("edit.split", json!({"lon": 0, "lat": 0})),
+        ("edit.cutPolygon", line.clone()),
+        ("edit.reshape", line.clone()),
+    ] {
+        let e = s.run(id, &p).unwrap_err();
+        assert!(e.contains("read in place"), "{id}: {e}");
+    }
+    assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).cloned(), before);
+
+    // A script's Cut that names the layer is judged by it, as its step runs on it.
+    s.active_layer = Some(streamed);
+    let ran = s.run("script.run", &json!({"script": "edit.cut {\"layer\": \"other\"}"}));
+    assert!(ran.is_ok(), "{ran:?}");
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+/// Rotate, Scale and Flip leave points as they are, so points selected in a layer read in place
+/// don't stop them, and lines selected there do (#6053).
+#[test]
+fn rotate_scale_and_flip_are_judged_by_what_they_change() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let line = || Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]);
+    let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+    lines.push(Some(line()), vec![]);
+    let line_path = std::env::temp_dir().join(format!("rustgis-engine-{}-lines.fgb", std::process::id()));
+    rustgis_data::io::write_path(&lines, &line_path).unwrap();
+    let points = grid_fgb("rotate-points", 20);
+    let commands = [("edit.rotate", json!({"angle": 9})), ("edit.scale", json!({"factor": 2})), ("edit.flip", Value::Null)];
+    for (path, stops) in [(&points, false), (&line_path, true)] {
+        let mut s = Session::new(Project::default());
+        let other = s.map_mut().add_dataset(lines.clone());
+        let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+        let streamed = r["layer"].as_u64().unwrap() as u32;
+        s.map_mut().editing.settings.enabled = true;
+        // Its rows, as the map reads them.
+        let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        assert!(!s.map().layer(streamed).unwrap().dataset.features.is_empty());
+        for (id, p) in &commands {
+            s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+            s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+            s.active_layer = Some(other);
+            let ran = s.run(id, p);
+            assert_eq!(ran.as_ref().is_err_and(|e| e.contains("read in place")), stops, "{id}: {ran:?}");
+            assert_eq!(ran.is_ok(), !stops, "{id}: {ran:?}");
+        }
+    }
+    let _ = std::fs::remove_file(points);
+    let _ = std::fs::remove_file(line_path);
 }
 
 #[test]
@@ -38078,7 +38194,7 @@ fn model_graphs(s: &mut Session) {
         crate::project::ModelStep { tool: "buffer".into(), params: json!({"input": "Cities", "distance": 5}) },
         crate::project::ModelStep { tool: "dissolve".into(), params: json!({"input": "%1"}) },
     ];
-    let g = crate::model::steps_to_graph(&steps);
+    let g = crate::model::checked_steps_to_graph(&steps).unwrap();
     assert_eq!(g.nodes.len(), 3);
     assert_eq!(g.edges.len(), 2);
     assert_eq!(crate::model::graph_to_steps(&g), steps);
@@ -40512,6 +40628,161 @@ fn geopackage_template_drops_edit_binding() {
     let error = restored.run("gpkg.saveEdits", &json!({"layer": "R"})).unwrap_err();
     assert!(error.contains("not a GeoPackage layer loaded for editing"), "{error}");
     assert_eq!(rows(), before, "saving a feature-less template must not delete or modify its original source");
+}
+
+/// A row added after the last one is deleted takes a key of its own, in one script as in separate
+/// commands: with the deleted row's, saving would write over that row.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_gives_a_new_row_no_key_it_deleted() {
+    let delete = "select.rows {\"layer\": \"R\", \"rows\": [ROW]}\nedit.delete {\"layer\": \"R\"}\n";
+    let add = "edit.addFeature {\"layer\": \"R\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [9, 0]}, \"attributes\": {\"name\": \"new\"}}\n";
+    let back = "project.checkpoint {\"name\": \"a\"}\nDELETEproject.restore {\"name\": \"a\"}\n";
+    for script in [format!("{delete}{add}"), format!("{}{delete}{add}", back.replace("DELETE", delete))] {
+        let fixture = GpkgRegressionFixture::new("script-key");
+        let db = rusqlite::Connection::open(fixture.path()).unwrap();
+        let keys = || {
+            let mut q = db.prepare("SELECT fid, name FROM roads ORDER BY fid").unwrap();
+            q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let before = keys();
+        let last = before.last().unwrap().0;
+        let mut s = fixture.session();
+        s.run("script.run", &json!({"script": script.replace("ROW", &(before.len() - 1).to_string())})).unwrap();
+        let pending = s.run("gpkg.pendingEdits", &json!({"layer": "R"})).unwrap();
+        assert_eq!((&pending["inserts"], &pending["updates"], &pending["deletes"]), (&json!(1), &json!(0), &json!(1)), "{script}");
+        s.run("gpkg.saveEdits", &json!({"layer": "R"})).unwrap();
+        let mut want = before[..before.len() - 1].to_vec();
+        want.push((last + 1, "new".into()));
+        assert_eq!(keys(), want, "{script}");
+    }
+}
+
+/// The same for a PostGIS layer, including keys at the signed 64-bit boundaries (`i64::MIN`,
+/// `i64::MAX`), deleting only the top key, repeated adds, checkpoint restore, and `edit.paste`.
+#[test]
+fn a_script_gives_a_new_postgis_row_no_key_it_deleted() {
+    use rustgis_map::source::{PostgisEdit, PostgisOrigin, RowVersion, row_hash};
+    let setup = |keys: &[u64]| {
+        let mut s = world();
+        let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap();
+        layer.dataset.features.truncate_rows(keys.len());
+        for (row, &key) in keys.iter().enumerate() {
+            layer.dataset.features.set_id(row, key);
+        }
+        layer.postgis = Some(PostgisEdit {
+            origin: PostgisOrigin {
+                database: "postgres:host=127.0.0.1 port=1 dbname=gis".into(),
+                table: "t".into(),
+                family: None,
+                crs: None,
+            },
+            key: "fid".into(),
+            srid: 4326,
+            writable: true,
+            condition: None,
+            limit: 0,
+            versions: layer.dataset.features.rows().map(|f| (f.id(), RowVersion { version: 1, hash: row_hash(f) })).collect(),
+        });
+        s
+    };
+    let (min, max) = (i64::MIN.cast_unsigned(), i64::MAX.unsigned_abs());
+    let add = "edit.addFeature {\"layer\": \"Cities\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [9, 0]}}\n";
+
+    // Deleting all rows and adding one never reuses a loaded key.
+    for (keys, new) in [([1, 2], 3), ([1, max], 2), ([max - 1, max], 1), ([min, max], 1)] {
+        let mut s = setup(&keys);
+        let script = format!("select.rows {{\"layer\": \"Cities\", \"rows\": [0, 1]}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}");
+        s.run("script.run", &json!({"script": script})).unwrap();
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [new], "{keys:?}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 2), "{keys:?}");
+    }
+
+    // Deleting only the top key at `i64::MAX` (with or without a checkpoint restore) or adjacent
+    // negative keys never reuses the deleted key.
+    for (keys, want) in [([max - 1, max], [max - 1, 1]), ([min, min + 1], [min, 1])] {
+        let delete_top = "select.rows {\"layer\": \"Cities\", \"rows\": [1]}\nedit.delete {\"layer\": \"Cities\"}\n";
+        let with_restore =
+            format!("project.checkpoint {{\"name\": \"a\"}}\n{delete_top}project.restore {{\"name\": \"a\"}}\n{delete_top}{add}");
+        for script in [format!("{delete_top}{add}"), with_restore] {
+            let mut s = setup(&keys);
+            s.run("script.run", &json!({"script": script})).unwrap();
+            let layer = s.map().layer_by_name("Cities").unwrap();
+            assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), want, "{keys:?} / {script}");
+            let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+            assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 1), "{keys:?} / {script}");
+        }
+    }
+
+    // Repeated additions near `i64::MAX` and `i64::MIN` never march into another loaded key.
+    for (rows_to_delete, expected_deletes, expected_ids) in [("[0, 1, 2]", 3, vec![1, 2, 3]), ("[1, 2]", 2, vec![max - 2, max - 1, 1, 2])] {
+        let mut s = setup(&[max - 2, max, min]);
+        let script = format!(
+            "select.rows {{\"layer\": \"Cities\", \"rows\": {rows_to_delete}}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}{add}{add}"
+        );
+        s.run("script.run", &json!({"script": script})).unwrap();
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), expected_ids, "{rows_to_delete}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (3, 0, expected_deletes), "{rows_to_delete}");
+    }
+
+    // Deleting a single `i64::MAX - 1` row still lets `edit.paste` allocate a lower free key.
+    let mut s = setup(&[max - 1]);
+    let point =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[9,0]}}]}"#;
+    let paste = json!({"layer": "Cities", "text": point});
+    let script =
+        format!("select.rows {{\"layer\": \"Cities\", \"rows\": [0]}}\nedit.delete {{\"layer\": \"Cities\"}}\nedit.paste {paste}\n");
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [1]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 1));
+
+    // A live `-1` (`u64::MAX`) key does not duplicate on add (both in a script and standalone).
+    let neg_one = (-1_i64).cast_unsigned();
+    for in_script in [true, false] {
+        let mut s = setup(&[neg_one]);
+        if in_script {
+            s.run("script.run", &json!({"script": add})).unwrap();
+        } else {
+            s.run("edit.addFeature", &json!({"layer": "Cities", "geometry": {"type": "Point", "coordinates": [9, 0]}})).unwrap();
+        }
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [neg_one, 1], "in_script={in_script}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 0), "in_script={in_script}");
+    }
+
+    // Archive restore in a script preserves the original source ID of a high-key row.
+    let mut s = setup(&[max - 2]);
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().design.archive = Some(Vec::new());
+    let script = "select.rows {\"layer\": \"Cities\", \"rows\": [0]}\nedit.delete {\"layer\": \"Cities\"}\n\
+                  data.archiveRestore {\"layer\": \"Cities\", \"time\": 0}\n";
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 2]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (0, 0, 0));
+
+    // Rekeying an archived insertion updates its archive record so `data.archiveRestore` removes it.
+    let mut s = setup(&[max - 3, max - 2]);
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().design.archive = Some(Vec::new());
+    let script = format!("select.rows {{\"layer\": \"Cities\", \"rows\": [1]}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}");
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 3, max - 1]);
+    let archive = layer.design.archive.as_ref().unwrap();
+    assert_eq!(archive.last().unwrap().id, max - 1);
+    assert_eq!(archive.last().unwrap().after.as_ref().unwrap().id, max - 1);
+    s.run("data.archiveRestore", &json!({"layer": "Cities", "time": 0})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 3, max - 2]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (0, 0, 0));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -58115,4 +58386,81 @@ fn save_edits_counts_the_rows_a_trigger_removed() {
     s.run("gpkg.saveEdits", &json!({"layer": "edited"})).unwrap();
     assert_eq!(s.map().layer_by_name("streamed").unwrap().feature_count(), Some(3));
     let _ = std::fs::remove_file(&path);
+}
+
+/// Rock hachures (#5195): set with their defaults, keep the keys not given, refuse what can't be
+/// drawn (`shade` is left for later), travel in presets, are saved by name of capability and
+/// refused by web tiles.
+#[test]
+fn rock_hachures_are_set_saved_and_refused_where_they_cant_be_drawn() {
+    use rustgis_map::raster::{RasterRenderer, RockHachures};
+    let mut s = with_raster();
+    let hachures = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| r.style.renderer.clone()) {
+        Some(RasterRenderer::ShadedRelief { rock_hachures, .. }) => rock_hachures,
+        other => panic!("not a relief: {other:?}"),
+    };
+    let set = |s: &mut Session, v: Value| s.run("raster.symbology", &json!({"type": "shadedRelief", "rockHachures": v}));
+    set(&mut s, json!({})).unwrap();
+    assert_eq!(hachures(&s), Some(RockHachures::DEFAULT));
+    set(&mut s, json!({"from": 35, "width": 0.5, "color": "#102030"})).unwrap();
+    set(&mut s, json!({"length": 5})).unwrap();
+    let h = hachures(&s).unwrap();
+    assert_eq!((h.from, h.width, h.length, h.spacing, h.color.hex()), (Some(35.0), 0.5, 5.0, 1.2, "#102030".to_string()));
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 300})).unwrap();
+    assert_eq!(hachures(&s), Some(h), "left out, kept");
+    set(&mut s, json!({"from": null})).unwrap();
+    assert_eq!(hachures(&s).unwrap().from, None, "null follows the rock");
+    for (bad, said) in [
+        (json!({"shade": 0.7}), "rockHachures' shade isn't available yet: the strokes are even on lit and shaded faces"),
+        (json!({"spacng": 2}), "rockHachures has no \"spacng\": its keys are from, spacing, length, width and color"),
+        (json!({"spacing": 0.1}), "rockHachures' spacing must be from 0.5 to 50"),
+        (json!({"length": 1e9}), "rockHachures' length must be from 0.2 to 50"),
+        (json!({"width": 0}), "rockHachures' width must be from 0.05 to 10"),
+        (json!({"from": 90}), "rockHachures' from must be from 0 to 89"),
+        (json!({"spacing": "2"}), "rockHachures' spacing must be a number"),
+        (json!(3), "rockHachures must be an object with from, spacing, length, width and color, or false"),
+    ] {
+        assert_eq!(set(&mut s, bad).unwrap_err(), said);
+    }
+
+    // A preset applied holds them, or none.
+    set(&mut s, json!({"spacing": 2})).unwrap();
+    let kept = hachures(&s);
+    let saved =
+        crate::cmd::relief_presets::preset_of(&s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap().style.renderer).unwrap();
+    s.run("raster.reliefPreset", &json!({"preset": "classic"})).unwrap();
+    assert_eq!(hachures(&s), None);
+    s.notices.clear();
+    s.run("raster.reliefPreset", &json!({"preset": "x", "settings": Value::Object(saved)})).unwrap();
+    assert_eq!(hachures(&s), kept);
+    assert!(s.notices.is_empty(), "{:?}", s.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
+
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(text.contains("shaded-relief-rock-hachures") && text.contains("\"rock_hachures\""), "{text}");
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-rock-hachures"]));
+    assert_eq!(hachures(&Session::new(fixture)), Some(RockHachures::DEFAULT));
+    // A file's value out of range refuses the file.
+    let bad = include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis").replace("\"spacing\":1.2", "\"spacing\":0.001");
+    assert!(Project::from_json(&bad).unwrap_err().contains("spacing must be from"));
+
+    let map = s.map();
+    let layer = map.layers.iter().find(|l| l.raster.is_some()).unwrap();
+    let e = crate::cmd::effects::whole_for_tiles(map, layer).unwrap_err();
+    assert!(e.contains("has rock hachures, which web tiles can't take"), "{e}");
+    set(&mut s, json!(false)).unwrap();
+    assert_eq!(hachures(&s), None);
+    assert!(!serde_json::to_string(&s.project).unwrap().contains("rock_hachures"), "none saves nothing new");
+
+    // On another renderer, rockHachures isn't dropped silently; null and false stay quiet.
+    s.notices.clear();
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": false})).unwrap();
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": null})).unwrap();
+    assert!(s.notices.is_empty(), "{:?}", s.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": {}})).unwrap();
+    assert!(
+        s.notices.iter().any(|n| n.text.contains("rockHachures ignored")),
+        "{:?}",
+        s.notices.iter().map(|n| &n.text).collect::<Vec<_>>()
+    );
 }
