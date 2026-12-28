@@ -2857,6 +2857,21 @@ pub(crate) fn units_button(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) -> bool
     clicked
 }
 
+/// A layer's Transparency in its menu, as the group's menu has it: letting go of the slider, or a number typed and Enter, runs
+/// `layer.transparency` once, so a drag is one Undo step, and the menu stays open on the track and the number (#6097).
+fn layer_menu_transparency(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let mut tr = l.transparency;
+    ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Transparency"));
+        let r =
+            ui.add(egui::Slider::new(&mut tr, 0.0..=100.0).update_while_editing(false).suffix(" %").integer()).labelled_by(input_label.id);
+        // Not when it was let go where it was: that would be an Undo step that changes nothing.
+        if (r.drag_stopped() || (crate::widgets::changed(&r) && !r.dragged())) && tr != l.transparency {
+            let _ = app.run("layer.transparency", json!({"layer": l.id, "value": tr}));
+        }
+    });
+}
+
 /// A layer's right-click menu (its row in any Layers view). Move Up and Move Down only with
 /// `reorder` (the drawing order view, unfiltered).
 fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
@@ -2927,6 +2942,7 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
             ui.close();
         }
     }
+    layer_menu_transparency(app, ui, l);
     if l.is_raster() && crate::analysispane::section_shown(&app.session, "georeference") && ui.button(tl!("Georeference…")).clicked() {
         if let Err(e) = app.run("ui.georeference", json!({"layer": l.id})) {
             app.session.notify(e, true);
@@ -13412,6 +13428,43 @@ pub(crate) mod tests {
         h.run_steps(2);
         assert!(!h.state().session.map().group(group).unwrap().visible);
         assert!(h.query_by_role(Role::Slider).is_none(), "a group command closes its menu");
+    }
+
+    /// A layer's menu has a Transparency slider that, like a group's, keeps the menu open on the track and the number, and one
+    /// change is one Undo step (#6097).
+    #[test]
+    fn layer_menu_transparency_stays_open_and_is_one_undo_step() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let app = RustGisApp::with_sample();
+        let layer = app.session.map().layers.iter().find(|l| l.name == "Rivers").unwrap().id;
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Rivers").click_secondary();
+        h.run_steps(3);
+        let transparency = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer(layer).unwrap().transparency;
+        assert_eq!(transparency(&h), 0.0);
+        let depth = h.state().session.undo_depth();
+        let track = h.get_by_role(Role::Slider).rect().center();
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "clicking the transparency track keeps the layer menu open");
+        let before = transparency(&h);
+        assert!(before > 0.0 && before < 100.0, "the track click changes transparency: {before}");
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "one change, one Undo step");
+        let number = h.get_by_role(Role::SpinButton).rect().center();
+        menu_controls_click(&mut h, number);
+        h.run_steps(2);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "clicking the transparency number keeps the layer menu open");
+        h.event(egui::Event::Text("25".into()));
+        h.run();
+        assert_eq!(transparency(&h), before, "typing alone changes nothing");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), 25.0);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "Enter commits without closing the layer menu");
+        assert_eq!(h.state().session.undo_depth(), depth + 2);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert_eq!(transparency(&h), before, "Undo takes the typed value back");
     }
 
     /// Tile opacity and both zoom-range numbers can be edited without dismissing the menu (#5260).
