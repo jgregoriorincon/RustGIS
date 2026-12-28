@@ -13451,6 +13451,11 @@ pub(crate) mod tests {
         let before = transparency(&h);
         assert!(before > 0.0 && before < 100.0, "the track click changes transparency: {before}");
         assert_eq!(h.state().session.undo_depth(), depth + 1, "one change, one Undo step");
+        // Letting go where it already was changes nothing, so it is no Undo step.
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), before);
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "letting go where it already was adds no Undo step");
         let number = h.get_by_role(Role::SpinButton).rect().center();
         menu_controls_click(&mut h, number);
         h.run_steps(2);
