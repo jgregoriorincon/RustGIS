@@ -390,8 +390,18 @@ fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanMove {
     pub bbox: [f64; 4],
-    /// `None`: no `turn` given (absent or null). `Some(None)`: a whole number of turns, the scan as the file has it.
-    turn: Option<Option<f64>>,
+    turn: AskedTurn,
+}
+
+/// What a move's `turn` says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AskedTurn {
+    /// None given (absent or null): the scan keeps the angle it has.
+    Kept,
+    /// 0, or a whole number of turns: the scan as the file has it.
+    File,
+    /// An angle, from 0 (not included) up to 360.
+    Degrees(f64),
 }
 
 impl ScanMove {
@@ -399,10 +409,13 @@ impl ScanMove {
     pub fn parse(p: &Value) -> Result<Self, String> {
         let bbox = scan_box_param(p)?;
         let turn = match p.get("turn") {
-            None | Some(Value::Null) => None,
+            None | Some(Value::Null) => AskedTurn::Kept,
             Some(Value::Number(n)) => {
                 let degrees = n.as_f64().filter(|t| t.is_finite()).ok_or("turn is a number of degrees clockwise")?;
-                Some(Some(turn_degrees(degrees)).filter(|t| *t != 0.0))
+                match turn_degrees(degrees) {
+                    0.0 => AskedTurn::File,
+                    degrees => AskedTurn::Degrees(degrees),
+                }
             }
             Some(_) => return Err("turn is a number of degrees clockwise".into()),
         };
@@ -412,7 +425,11 @@ impl ScanMove {
     /// The angle the scan is at after the move, given the one it has `before`: the one asked, or with no `turn` the one it has, so
     /// a move keeps the angle (no command reports it, so a caller could not give it back); `turn: 0` turns it back.
     pub fn turn_after(&self, before: Option<f64>) -> Option<f64> {
-        self.turn.unwrap_or(before)
+        match self.turn {
+            AskedTurn::Kept => before,
+            AskedTurn::File => None,
+            AskedTurn::Degrees(degrees) => Some(degrees),
+        }
     }
 }
 
