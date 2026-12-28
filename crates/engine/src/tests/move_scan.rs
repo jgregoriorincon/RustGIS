@@ -397,3 +397,21 @@ fn a_turn_of_negative_zero_is_zero() {
     assert!(rustgis_map::raster::turn_degrees(-0.0).is_sign_positive());
     assert!(rustgis_map::raster::turn_degrees(-360.0).is_sign_positive());
 }
+
+/// The pane's Undo leaves a waiting Move Scan unless a step was made from the state it was asked in (`can_undo_to`): a step made
+/// from a state counts while it is kept, not once undone, again once redone, and not after the history is cleared.
+#[test]
+fn a_step_made_from_a_state_is_found_while_it_is_kept() {
+    let mut s = scan(1);
+    let asked_in = s.state();
+    assert!(!s.can_undo_to(asked_in), "nothing was made since");
+    s.run("layer.rename", &json!({"layer": "portrait", "name": "Renamed"})).unwrap();
+    assert!(s.can_undo_to(asked_in));
+    assert!(!s.can_undo_to(s.state()), "no step was made from the state it is in");
+    s.undo();
+    assert!(!s.can_undo_to(asked_in), "undone");
+    s.redo();
+    assert!(s.can_undo_to(asked_in), "redone");
+    s.clear_history();
+    assert!(!s.can_undo_to(asked_in), "cleared");
+}

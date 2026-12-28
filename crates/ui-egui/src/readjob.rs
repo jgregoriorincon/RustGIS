@@ -113,13 +113,14 @@ impl Reads {
             .filter(move |a| a.command == "raster.moveScan" && a.layer == Some(layer))
     }
     /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
-    /// pane asked, none of a task or another layer) that were asked in the project's `state`, the one it is in now: they were asked
-    /// of the scan as it was, and landing after the step went back would put the turn on top of the undone state (#5932). One asked
-    /// before a step made since is behind it: that step is undone first, as it is the last. What queued work ahead of the move lands in the meantime is not such a step (`land`): the move still goes first, as the landed step is the one on top. Redo leaves them alone. Whether anything
-    /// was left: such a move has no Undo step yet, so leaving it is the undo.
-    pub(crate) fn cancel_scan_moves(&mut self, layer: u64, state: u64) -> bool {
+    /// pane asked, none of a task or another layer) unless a step was made from the state they were asked in: they were asked of the
+    /// scan as it was, and landing after the step before them went back would put the turn on top of the undone state (#5932). A step
+    /// made after them is undone first, as it is the last; a step they come behind (what queued work ahead of them landed, see
+    /// [`land`]) doesn't count. Redo leaves them alone. Whether anything was left: such a move has no Undo step yet, so leaving it is
+    /// the undo.
+    pub(crate) fn cancel_scan_moves(&mut self, layer: u64, session: &rustgis_engine::Session) -> bool {
         // Of those, the ones the pane asked: none of a task, a script or the Assistant.
-        let pane = |a: &Asked| a.relay.is_none() && a.then.is_none() && a.history == state;
+        let pane = |a: &Asked| a.relay.is_none() && a.then.is_none() && !session.can_undo_to(a.history);
         let any = self.live_scan_moves(layer).any(pane);
         if any {
             self.cancel_where(|a| a.command == "raster.moveScan" && a.layer == Some(layer) && pane(a));
@@ -181,8 +182,8 @@ struct Asked {
     /// desktop refuses changes while an open is under way; this catches those made around it (the
     /// Assistant, a script, a read that landed before the open started).
     replaces: Option<(u64, Option<u64>, u64)>,
-    /// The project's state when it was asked ([`rustgis_engine::Session::state`]): a step made after it puts it behind that step,
-    /// and Undo takes the step first. Back at that state (the step undone), the move is the last again.
+    /// The project's state when it was asked ([`rustgis_engine::Session::state`]), moved along when queued work ahead of it lands
+    /// ([`land`]): a step made from it is a step made after the move (`Session::can_undo_to`), which Undo takes first.
     history: u64,
 }
 
@@ -1146,8 +1147,7 @@ pub fn land(app: &mut RustGisApp) -> bool {
     let before = app.session.state();
     let more = land_reads(app);
     // The queue is in the order asked, so what landed here was asked before every move still in it: the step it made is not one made
-    // after them, and Undo still leaves them first (`cancel_scan_moves`). A step made by the user is made between two of these
-    // calls, never inside one.
+    // after them, and Undo still leaves them first (`cancel_scan_moves`).
     let after = app.session.state();
     if after != before {
         let live = app.reads.job.iter_mut().map(|j| &mut j.asked).chain(app.reads.waiting.iter_mut());
@@ -2950,6 +2950,35 @@ mod tests {
         let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
         assert_eq!(r.turn, Some(30.0), "only the first landed");
         assert_eq!(app.session.map().layer(id).unwrap().name, "Renamed", "and the rename is still there to undo after it");
+    }
+
+    /// #5932: Undo in the order of the stack for a waiting move with a step behind a second one: that second move first, then the
+    /// step, then the first.
+    #[test]
+    fn undo_leaves_waiting_moves_in_the_order_of_the_stack() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        let name = |app: &RustGisApp| app.session.map().layer(id).unwrap().name.clone();
+        let before = name(&app);
+        // A asked, a rename, B asked after it: Undo leaves B, then takes the rename, then leaves A.
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan");
+        assert_eq!(name(&app), "Renamed", "the rename is still there");
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 30.0)), "A is the one left");
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none());
+        assert_eq!(name(&app), before, "then the rename goes");
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan", "then A");
+        assert_eq!(pending_scan_move(&app, id), None);
+        landed(&mut app, 120);
+        assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None, "nothing landed");
     }
 
     /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every

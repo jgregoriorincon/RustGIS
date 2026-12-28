@@ -5423,7 +5423,7 @@ impl RustGisApp {
         #[cfg(not(target_arch = "wasm32"))]
         if id == "edit.undo"
             && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
-            && self.reads.cancel_scan_moves(layer, self.session.state())
+            && self.reads.cancel_scan_moves(layer, &self.session)
         {
             // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was cancelled).
             return Ok(json!({"cancelled": chrome::LEFT_MOVE_SCAN}));

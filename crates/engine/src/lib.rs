@@ -5709,6 +5709,10 @@ impl Session {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+    /// Whether the retained Undo history holds a step made from the given state: one made after something was asked in it.
+    pub fn can_undo_to(&self, state: u64) -> bool {
+        self.undo.iter().any(|step| step.4 == state)
+    }
     /// Whether the retained Redo history reaches the given state.
     pub fn can_redo_to(&self, state: u64) -> bool {
         self.redo_steps_to(state).is_some()
