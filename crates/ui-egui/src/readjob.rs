@@ -115,7 +115,7 @@ impl Reads {
     /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
     /// pane asked, none of a task or another layer) that were asked in the project's `state`, the one it is in now: they were asked
     /// of the scan as it was, and landing after the step went back would put the turn on top of the undone state (#5932). One asked
-    /// before a step made since is behind it: that step is undone first, as it is the last. Redo leaves them alone. Whether anything
+    /// before a step made since is behind it: that step is undone first, as it is the last. What queued work ahead of the move lands in the meantime is not such a step (`land`): the move still goes first, as the landed step is the one on top. Redo leaves them alone. Whether anything
     /// was left: such a move has no Undo step yet, so leaving it is the undo.
     pub(crate) fn cancel_scan_moves(&mut self, layer: u64, state: u64) -> bool {
         // Of those, the ones the pane asked: none of a task, a script or the Assistant.

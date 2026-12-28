@@ -362,7 +362,7 @@ impl HistoryJump {
     }
 }
 
-/// What `edit.undo` answers when it only left a Move Scan: no step was undone ((`Reads::cancel_scan_moves`)), and an Undo jump does
+/// What `edit.undo` answers when it only left a Move Scan: no step was undone (`Reads::cancel_scan_moves`), and an Undo jump does
 /// not count it as one.
 pub(crate) const LEFT_MOVE_SCAN: &str = "raster.moveScan";
 
