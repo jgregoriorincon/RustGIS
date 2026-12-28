@@ -388,6 +388,10 @@ pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     }
     ctx.request_repaint();
+    #[cfg(not(target_arch = "wasm32"))]
+    if jump.command == "edit.undo" && jump.done == 0 {
+        app.leave_scan_moves_for_jump();
+    }
     let start = web_time::Instant::now();
     while jump.done < jump.total {
         match app.run_by_user(jump.command, Value::Null) {
@@ -1883,7 +1887,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         }
         // Exhausted undo/redo shortcuts are inert, like their disabled toolbar buttons.
         // Do not dispatch them: a failed command is retained by Diagnostics.
-        if (id == "edit.undo" && !app.session.can_undo()) || (id == "edit.redo" && !app.session.can_redo()) {
+        if (id == "edit.undo" && !app.can_undo()) || (id == "edit.redo" && !app.session.can_redo()) {
             continue;
         }
         // A command that can't run now says why, as its greyed ribbon button does (#456).

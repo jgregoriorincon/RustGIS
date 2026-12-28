@@ -1058,6 +1058,7 @@ struct PutAside {
     /// The project these belong to (`Session::opened` before the replacement).
     opened: u64,
     undo: Vec<Step>,
+    undo_height: u64,
     redo: Vec<Step>,
     back: Vec<Camera>,
     forward: Vec<Camera>,
@@ -1556,6 +1557,9 @@ pub struct Session {
     /// session's, so a step that added or moved layouts opens the right one when undone).
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The Undo stack's height: steps pushed minus steps taken from the top. Steps set aside or dropped from the bottom for the
+    /// memory budget don't change it, so a request made at some height still sees every step pushed above it ([`Session::has_step_above`]).
+    undo_height: u64,
     undo_memory: undo_memory::Budget,
     /// Whole reads of layers read in place, kept for the tools that follow ([`cmd::kept_read`]).
     pub(crate) kept_read: cmd::kept_read::KeptRead,
@@ -2293,6 +2297,7 @@ impl Session {
             live_postgis: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             saved_over: Vec::new(),
             undo: Vec::new(),
+            undo_height: 0,
             redo: Vec::new(),
             undo_memory: undo_memory::Budget::default(),
             kept_read: cmd::kept_read::KeptRead::default(),
@@ -2824,8 +2829,9 @@ impl Session {
     /// as the whole command found it. The stacks are put back on every return.
     pub(crate) fn run_part(&mut self, id: &str, params: &Value) -> CmdResult {
         let (undo, redo) = (std::mem::take(&mut self.undo), std::mem::take(&mut self.redo));
+        let height = self.undo_height;
         let res = self.run(id, params);
-        (self.undo, self.redo) = (undo, redo);
+        (self.undo, self.redo, self.undo_height) = (undo, redo, height);
         res
     }
 
@@ -3859,6 +3865,7 @@ impl Session {
                 let files = files.filter(|files| *files != self.project_files());
                 if key.is_none() || key != self.merged || self.undo.is_empty() {
                     let allocations = undo_memory::SnapshotMemory::of(&snap);
+                    self.undo_height += 1;
                     self.undo.push((
                         snap,
                         open_layout,
@@ -4082,6 +4089,7 @@ impl Session {
             constructions: take(&mut self.constructions),
             opened: self.opened,
             undo: take(&mut self.undo),
+            undo_height: take(&mut self.undo_height),
             redo: take(&mut self.redo),
             back: take(&mut self.back),
             forward: take(&mut self.forward),
@@ -4148,6 +4156,7 @@ impl Session {
             constructions,
             opened: _,
             undo,
+            undo_height,
             redo,
             back,
             forward,
@@ -4204,6 +4213,7 @@ impl Session {
         } = *a;
         self.constructions = constructions;
         (self.undo, self.redo, self.back, self.forward, self.last_camera) = (undo, redo, back, forward, last_camera);
+        self.undo_height = undo_height;
         self.history_projection = history_projection;
         (self.state, self.saved) = (state, saved);
         (self.project_starts, self.history_from_file) = (project_starts, history_from_file);
@@ -5709,9 +5719,13 @@ impl Session {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
-    /// Whether the retained Undo history holds a step made from the given state: one made after something was asked in it.
-    pub fn can_undo_to(&self, state: u64) -> bool {
-        self.undo.iter().any(|step| step.4 == state)
+    /// The Undo stack's height now: what a request records to find out later whether a step was pushed above it.
+    pub fn undo_height(&self) -> u64 {
+        self.undo_height
+    }
+    /// Whether a retained Undo step was pushed after the stack stood at `height` ([`Session::undo_height`]).
+    pub fn has_step_above(&self, height: u64) -> bool {
+        self.can_undo() && self.undo_height > height
     }
     /// Whether the retained Redo history reaches the given state.
     pub fn can_redo_to(&self, state: u64) -> bool {
@@ -5894,6 +5908,7 @@ impl Session {
         self.attempt.disturbed = true;
         self.merged = None;
         let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.undo.pop() else { return false };
+        self.undo_height = self.undo_height.saturating_sub(1);
         let (open, was) = (self.open_layout_name(), self.active_layout);
         let mut cur = std::mem::replace(&mut self.project, p);
         let old_constructions = std::mem::replace(&mut self.constructions, constructions);
@@ -5975,6 +5990,7 @@ impl Session {
         let mut kept = self.keep_read_rows(&mut cur);
         kept.extend(self.keep_drawn_geometry(&cur));
         let allocations = undo_memory::SnapshotMemory::of(&cur);
+        self.undo_height += 1;
         self.undo.push((
             cur,
             was,
