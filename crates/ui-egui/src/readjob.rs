@@ -1101,7 +1101,12 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
             reads::refuses_without_thread(asked.command)
         };
         if refuses_inline {
-            let why = crate::i18n::fmt("The background worker could not start ({error}). Retry the command.", &[("error", &e.to_string())]);
+            // The pane's own fit is no command to retry: it says itself how to go on.
+            let why = if asked.supersedable() {
+                crate::i18n::fmt("The background worker could not start ({error})", &[("error", &e.to_string())])
+            } else {
+                crate::i18n::fmt("The background worker could not start ({error}). Retry the command.", &[("error", &e.to_string())])
+            };
             if !asked.supersedable() {
                 app.session.notify(why.clone(), true);
             }

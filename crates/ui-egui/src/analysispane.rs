@@ -100,7 +100,7 @@ impl GeorefFitInputs {
 struct GeorefAuto {
     inputs: GeorefFitInputs,
     answer: Option<Result<Value, String>>,
-    /// It was stopped (Cancel, or a read it waited behind): it waits for a point, the layer or the points' system to change, not for
+    /// It was stopped (Cancel, a read it waited behind, or a worker that couldn't start): it waits for a point, the layer or the points' system to change, not for
     /// another transformation.
     stopped: bool,
 }
@@ -854,7 +854,7 @@ pub(crate) fn georef_fit_ran(app: &mut RustGisApp, request: u64, landed: crate::
         auto.stopped = matches!(landed, crate::Landed::NotRun(_));
         auto.answer = Some(match landed {
             crate::Landed::Ran(r) => r,
-            // Stopped (Cancel, or a read it waited behind): it stays so until a point, the layer or the points' system changes.
+            // Stopped (Cancel, a read it waited behind, or a worker that couldn't start): it stays so until a point, the layer or the points' system changes.
             crate::Landed::NotRun(why) => Err(crate::i18n::fmt("{why} (change a point to fit again)", &[("why", &why)])),
         });
         app.map.invalidate();
@@ -6163,6 +6163,26 @@ mod tests {
         app.workflow.georef[0].1[2] = "10.01".into();
         autofit_at(&mut app, 11.1);
         assert_eq!(app.reads.georef_fits_live(), 0, "the orphaned fit is cancelled at the edit");
+    }
+
+    /// #6267: a worker that can't start leaves the fit stopped, with a hint that doesn't tell the user to retry a command.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_worker_that_cannot_start_stops_the_fit_without_a_retry_hint() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        app.reads.fail_spawn = true;
+        four_points(&mut app);
+        autofit_at(&mut app, 10.0);
+        autofit_at(&mut app, 11.0);
+        let said = app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()).and_then(Result::err).unwrap_or_default();
+        assert!(said.contains("worker could not start") && said.contains("change a point"), "{said}");
+        assert!(!said.contains("Retry the command"), "the pane's fit is no command to retry: {said}");
+        assert!(app.workflow.georef_auto.as_ref().is_some_and(|a| a.stopped));
+        let request = app.workflow.georef_auto_request;
+        autofit_at(&mut app, 12.0);
+        autofit_at(&mut app, 13.0);
+        assert_eq!(app.workflow.georef_auto_request, request, "no fit is asked again at every frame");
     }
 
     /// #6267: a transformation that needs more points than are switched on is not asked of the engine, which would refuse it
