@@ -1239,7 +1239,7 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
             let on = app.session.started_on(asked.opened, asked.map, asked.layer);
             app.session.keep_failure_as(notice_mark, asked.command, &error, on, file, outcome);
             if asked.supersedable() {
-                app.session.withdraw_error_notices_since(notice_mark);
+                app.session.withdraw_error_notices_since(notice_mark, &error);
             }
             not_run_asked(app, &asked, error.clone());
             return Err(error);

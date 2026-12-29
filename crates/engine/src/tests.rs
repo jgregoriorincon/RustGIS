@@ -59704,13 +59704,14 @@ fn error_notices_taken_back_leave_the_other_notices_and_the_count() {
     let mark = w.notices_given();
     w.notify("Said beside", false);
     w.notify("Refused", true);
-    w.withdraw_error_notices_since(mark);
+    w.notify("Another failure of the same run", true);
+    w.withdraw_error_notices_since(mark, "Refused");
     let said: Vec<&str> = w.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
-    assert_eq!(said, ["Said beside"]);
-    assert_eq!(w.notices_since(first).len(), 2, "the earlier notice is still counted");
-    assert_eq!(w.notices_given(), mark + 1, "the count falls with the notice taken back");
-    w.withdraw_error_notices_since(w.notices_given());
-    assert_eq!(w.notices_since(first).len(), 2, "nothing since the mark: nothing taken back");
+    assert_eq!(said, ["Said beside", "Another failure of the same run"], "only the refusal is taken back");
+    assert_eq!(w.notices_since(first).len(), 3, "the earlier notice is still counted");
+    assert_eq!(w.notices_given(), mark + 2, "the count falls with the notice taken back");
+    w.withdraw_error_notices_since(w.notices_given(), "Refused");
+    assert_eq!(w.notices_since(first).len(), 3, "nothing since the mark: nothing taken back");
 }
 
 /// An error notice taken back that carried a loss code isn't counted among the losses given.
@@ -59723,6 +59724,6 @@ fn an_error_notice_with_a_loss_taken_back_is_not_counted_as_a_loss() {
     let before = w.losses_given().iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n);
     w.publish_notice(Session::redacted("Refused"), Severity::Error, None, None, false, Some(code));
     assert_eq!(w.losses_given().iter().find(|(c, _)| *c == code).map(|(_, n)| *n), Some(before + 1));
-    w.withdraw_error_notices_since(mark);
+    w.withdraw_error_notices_since(mark, "Refused");
     assert_eq!(w.losses_given().iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n), before, "taken back with the notice");
 }

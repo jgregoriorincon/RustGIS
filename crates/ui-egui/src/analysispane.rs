@@ -880,6 +880,14 @@ fn georef_autofit(app: &mut RustGisApp, ui: &Ui) {
         if let Some((seen, _)) = app.workflow.georef_seen.take() {
             drop_stale_fit_answer(app, &seen);
         }
+        // A fit still under way is of other points: it is cancelled now, not after the settle, so an Apply or Compare All asked
+        // meanwhile doesn't wait behind it. Dropping its pending entry drops its answer, and fits the points again even if the edit
+        // is undone within the settle.
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.workflow.georef_auto.as_ref().is_some_and(|a| a.answer.is_none()) {
+            app.reads.cancel_georef_fits();
+            app.workflow.georef_auto = None;
+        }
         app.workflow.georef_seen = Some((GeorefFitInputs::of(app), now));
     }
     // Read live, not kept with an answer: on a body the points can't be placed on there is nothing to fit, and back on one they can the
@@ -6115,6 +6123,28 @@ mod tests {
         autofit_at(&mut app, 12.0);
         autofit_at(&mut app, 13.0);
         assert_eq!(app.reads.georef_fits_live(), 1, "250 points are fitted by itself");
+    }
+
+    /// #6267: an edit cancels the fit under way at once, not after the settle, and an edit undone within the settle is fitted again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_cancels_the_fit_under_way_at_once() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        four_points(&mut app);
+        autofit_at(&mut app, 10.0);
+        autofit_at(&mut app, 11.0);
+        assert_eq!(app.reads.georef_fits_live(), 1);
+        let was = app.workflow.georef[0].1[2].clone();
+        app.workflow.georef[0].1[2] = "10.01".into();
+        autofit_at(&mut app, 11.1);
+        assert_eq!(app.reads.georef_fits_live(), 0, "the edit cancels the older fit before the settle");
+        assert!(app.workflow.georef_auto.is_none());
+        app.workflow.georef[0].1[2] = was;
+        autofit_at(&mut app, 11.2);
+        autofit_at(&mut app, 11.7);
+        assert_eq!(app.workflow.georef_auto_request, 2, "the points as they were are fitted again");
+        assert_eq!(app.reads.georef_fits_live(), 1);
     }
 
     /// #6267: a transformation that needs more points than are switched on is not asked of the engine, which would refuse it

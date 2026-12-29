@@ -6249,7 +6249,7 @@ impl RustGisApp {
         }
         if let Err(e) = &r {
             if self.ui.quiet_failure {
-                self.session.withdraw_error_notices_since(notice_mark);
+                self.session.withdraw_error_notices_since(notice_mark, e);
             } else {
                 self.command_failed(id, e, notice_mark);
             }
