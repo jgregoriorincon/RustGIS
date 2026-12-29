@@ -815,7 +815,8 @@ fn georef_start_fit(app: &mut RustGisApp) {
     let answer = match asked {
         Err(why) => Some(Err(why)),
         Ok(None) => Some(Err(String::new())),
-        // Its answer lands through `georef_fit_ran`; a request refused before it starts never lands.
+        // Its answer, or why it never ran (a refusal too), lands through `georef_fit_ran`, before this returns or later:
+        // the `Err` here is only a fallback.
         #[cfg(not(target_arch = "wasm32"))]
         Ok(Some(p)) => crate::readjob::run_georef_fit(app, p, app.workflow.georef_auto_request).err().map(Err),
         #[cfg(target_arch = "wasm32")]
