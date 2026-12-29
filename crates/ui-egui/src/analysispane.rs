@@ -883,9 +883,11 @@ fn georef_autofit(app: &mut RustGisApp, ui: &Ui) {
         // A fit still under way is of other points: it is cancelled now, not after the settle, so an Apply or Compare All asked
         // meanwhile doesn't wait behind it. Dropping its pending entry drops its answer, and fits the points again even if the edit
         // is undone within the settle.
+        // Whatever fit is in the queue was asked of the points before this change, and one that landed has nothing to cancel (a pending
+        // entry that `forget_georef_answer` cleared has its job left running too).
         #[cfg(not(target_arch = "wasm32"))]
+        app.reads.cancel_georef_fits();
         if app.workflow.georef_auto.as_ref().is_some_and(|a| a.answer.is_none()) {
-            app.reads.cancel_georef_fits();
             app.workflow.georef_auto = None;
         }
         app.workflow.georef_seen = Some((GeorefFitInputs::of(app), now));
@@ -6145,6 +6147,22 @@ mod tests {
         autofit_at(&mut app, 11.7);
         assert_eq!(app.workflow.georef_auto_request, 2, "the points as they were are fitted again");
         assert_eq!(app.reads.georef_fits_live(), 1);
+    }
+
+    /// #6267: a fit left running by `forget_georef_answer` (a change of the points' system, say) is cancelled by the next edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_edit_cancels_a_fit_the_pane_forgot() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        four_points(&mut app);
+        autofit_at(&mut app, 10.0);
+        autofit_at(&mut app, 11.0);
+        assert_eq!(app.reads.georef_fits_live(), 1);
+        forget_georef_answer(&mut app.workflow);
+        app.workflow.georef[0].1[2] = "10.01".into();
+        autofit_at(&mut app, 11.1);
+        assert_eq!(app.reads.georef_fits_live(), 0, "the orphaned fit is cancelled at the edit");
     }
 
     /// #6267: a transformation that needs more points than are switched on is not asked of the engine, which would refuse it

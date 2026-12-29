@@ -99,7 +99,7 @@ impl Reads {
     }
     /// An automatic fit of the Georeference pane still waiting or running: its points changed, a newer one is to be asked.
     pub(crate) fn cancel_georef_fits(&mut self) {
-        self.cancel_where(|a| matches!(a.then, Some(Completion::WorkflowGeorefFit(_))));
+        self.cancel_where(Asked::supersedable);
     }
     /// How many automatic fits of the Georeference pane are still to be made: under way or waiting, none of them cancelled.
     #[cfg(test)]
@@ -183,7 +183,7 @@ impl Reads {
 impl Asked {
     /// The Georeference pane's automatic fit: a newer one takes its place at every edit, so its being cancelled is no news.
     fn supersedable(&self) -> bool {
-        matches!(self.then, Some(Completion::WorkflowGeorefFit(_)))
+        self.then.as_ref().is_some_and(Completion::is_georef_fit)
     }
 }
 
@@ -263,6 +263,11 @@ enum Completion {
     },
 }
 impl Completion {
+    /// The Georeference pane's own automatic fit: asked again at every pause in the points, so what it leaves is no news.
+    fn is_georef_fit(&self) -> bool {
+        matches!(self, Completion::WorkflowGeorefFit(_))
+    }
+
     fn deliver(self, app: &mut RustGisApp, result: Landed) {
         match self {
             Self::Command(then) | Self::Designer(then, _) => then(app, result),
@@ -492,7 +497,7 @@ fn run_presented(
         if matches!(command, "layer.reloadData" | "map.reloadTiles") {
             crate::diskwatch::reading(app, command, &p);
         }
-        app.ui.quiet_failure = matches!(then, Some(Completion::WorkflowGeorefFit(_)));
+        app.ui.quiet_failure = then.as_ref().is_some_and(Completion::is_georef_fit);
         let r = app.run(command, p);
         app.ui.quiet_failure = false;
         return answered(app, then, r);
@@ -605,7 +610,7 @@ fn run_presented(
         match reads::read_ahead(&mut app.session, command, &p) {
             Ok(ahead) => Some(ahead),
             Err(error) => {
-                if !matches!(then, Some(Completion::WorkflowGeorefFit(_))) {
+                if !then.as_ref().is_some_and(Completion::is_georef_fit) {
                     app.command_failed(command, &error, notice_mark);
                 }
                 not_run(app, then, error.clone());
