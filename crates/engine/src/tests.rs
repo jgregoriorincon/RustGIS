@@ -59712,3 +59712,17 @@ fn error_notices_taken_back_leave_the_other_notices_and_the_count() {
     w.withdraw_error_notices_since(w.notices_given());
     assert_eq!(w.notices_since(first).len(), 2, "nothing since the mark: nothing taken back");
 }
+
+/// An error notice taken back that carried a loss code isn't counted among the losses given.
+#[test]
+fn an_error_notice_with_a_loss_taken_back_is_not_counted_as_a_loss() {
+    use rustgis_data::diagnostics::Severity;
+    let mut w = world();
+    let mark = w.notices_given();
+    let code = rustgis_data::loss::LossCode::DroppedZm;
+    let before = w.losses_given().iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n);
+    w.publish_notice(Session::redacted("Refused"), Severity::Error, None, None, false, Some(code));
+    assert_eq!(w.losses_given().iter().find(|(c, _)| *c == code).map(|(_, n)| *n), Some(before + 1));
+    w.withdraw_error_notices_since(mark);
+    assert_eq!(w.losses_given().iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n), before, "taken back with the notice");
+}

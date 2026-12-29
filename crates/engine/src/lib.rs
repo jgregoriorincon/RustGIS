@@ -6091,6 +6091,12 @@ impl Session {
         let (errors, kept): (Vec<Notice>, Vec<Notice>) = tail.into_iter().partition(|n| n.error);
         self.notices.extend(kept);
         self.notices_given -= errors.len() as u64;
+        // As a rollback does for what it withdraws: an error that carried a loss code isn't counted as given.
+        for code in errors.iter().filter_map(Notice::loss) {
+            if let Some(given) = self.losses_given.iter_mut().find(|(c, _)| *c == code) {
+                given.1 = given.1.saturating_sub(1);
+            }
+        }
     }
 
     /// The notices given since `mark` was taken (those still kept): what a command said beside its
