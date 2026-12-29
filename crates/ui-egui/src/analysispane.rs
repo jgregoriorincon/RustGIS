@@ -6149,7 +6149,7 @@ mod tests {
         assert_eq!(app.reads.georef_fits_live(), 1);
     }
 
-    /// #6267: a fit left running by `forget_georef_answer` (a change of the points' system, say) is cancelled by the next edit.
+    /// #6267: a fit left running by `forget_georef_answer` (a change of the points' system, say) is cancelled on the pane's next frame.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn an_edit_cancels_a_fit_the_pane_forgot() {

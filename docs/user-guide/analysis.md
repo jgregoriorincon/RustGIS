@@ -3211,11 +3211,12 @@ commands described here aren't on the tab or part of the extension, and run whet
   system, with an automatic cell size and bilinear resampling (nearest for a palette image): a fit made with other
   output options loses them. If its file is missing on open the layer opens with a notice and no pixels; Repair
   Data Source relinks it, keeping the fit.
-  The pane fits the points by itself with the chosen transformation, once they, the transformation and the scan have
+  The pane fits the points by itself with the chosen transformation, once they, the transformation, the points' system and the scan have
   stayed as they are for a moment (so typing a cell makes one fit), and shows the RMSE and each point's residual and
   leave-one-out error (the browser leaves the leave-one-out error to **Compare All**); it asks for no fit while fewer points are switched on than the transformation needs, a cell isn't a number yet or
   there are more than 1000 points, and says why. A spline of more than 250 points isn't fitted by
-  itself: use **Compare All** or Apply. **Compare All** shows the RMSE and leave-one-out
+  itself: use **Compare All** or Apply. A fit stopped with Cancel waits for a point, the layer or the points' system to change
+  (not for another transformation) and says so. **Compare All** shows the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the
   table. A warp, the pane's fit and Compare All run on a thread of their own with progress and Cancel, and so does
   a shift and scale; a warp with `path` writes its file beside the place it is for and puts it there as the layer
