@@ -6062,6 +6062,16 @@ impl Session {
         said
     }
 
+    /// Takes back the error notices given since `mark`: a refusal the front end shows in its own place, for a command it asks again
+    /// at every pause (the Georeference pane's automatic fit). The command's entry in the history stays.
+    pub fn withdraw_error_notices_since(&mut self, mark: u64) {
+        let new = usize::try_from(self.notices_given.saturating_sub(mark)).unwrap_or(usize::MAX).min(self.notices.len());
+        let tail = self.notices.split_off(self.notices.len() - new);
+        let (errors, kept): (Vec<Notice>, Vec<Notice>) = tail.into_iter().partition(|n| n.error);
+        self.notices.extend(kept);
+        self.notices_given -= errors.len() as u64;
+    }
+
     /// The notices given since `mark` was taken (those still kept): what a command said beside its
     /// result, for front ends without a status bar (the CLI, the MCP server, the AI Assistant).
     pub fn notices_since(&self, mark: u64) -> &[Notice] {

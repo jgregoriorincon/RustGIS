@@ -14231,7 +14231,7 @@ fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
     }
 }
 
-/// #4714: Check Fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
+/// #4714: the pane's fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
 /// lands is what the command answers here, a Cancel stops it, and a wrong request is refused as it starts.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -59570,4 +59570,23 @@ fn an_address_added_beside_a_drawing_goes_on_a_map_of_its_own() {
     s.map_mut().projection = rustgis_map::Projection::Engineering;
     s.run("layer.addUrl", &json!({"url": "https://example.invalid/tiles.pmtiles"})).unwrap();
     assert_eq!((s.project.maps.len(), s.map().tiles.first().map(|t| t.kind.code())), (2, Some("pmtiles")));
+}
+
+/// A front end that shows a refusal in its own place takes the error notices back, and only those: what else was said, and the
+/// count a later mark is taken from, stay as they were.
+#[test]
+fn error_notices_taken_back_leave_the_other_notices_and_the_count() {
+    let mut w = world();
+    let first = w.notices_given();
+    w.notify("Said before", false);
+    let mark = w.notices_given();
+    w.notify("Said beside", false);
+    w.notify("Refused", true);
+    w.withdraw_error_notices_since(mark);
+    let said: Vec<&str> = w.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, ["Said beside"]);
+    assert_eq!(w.notices_since(first).len(), 2, "the earlier notice is still counted");
+    assert_eq!(w.notices_given(), mark + 1, "the count falls with the notice taken back");
+    w.withdraw_error_notices_since(w.notices_given());
+    assert_eq!(w.notices_since(first).len(), 2, "nothing since the mark: nothing taken back");
 }

@@ -96,6 +96,16 @@ impl Reads {
                 && matches!(a.then.as_ref(), Some(Completion::ImageGrid(id)) if *id == request)
         });
     }
+    /// An automatic fit of the Georeference pane still waiting or running: its points changed, a newer one is to be asked.
+    pub(crate) fn cancel_georef_fits(&mut self) {
+        self.cancel_where(|a| matches!(a.then, Some(Completion::WorkflowGeorefFit(_))));
+    }
+    /// How many automatic fits of the Georeference pane are still to be made: under way or waiting, none of them cancelled.
+    #[cfg(test)]
+    pub(crate) fn georef_fits_live(&self) -> usize {
+        let running = self.job.iter().filter(|j| !j.control.is_cancelled() && j.asked.supersedable()).count();
+        running + self.waiting.iter().filter(|a| a.supersedable()).count()
+    }
     pub(crate) fn cancel_info_chart(&mut self, request: u64) {
         self.cancel_where(|a| matches!(a.then, Some(Completion::InfoChart(id)) if id == request));
     }
@@ -169,6 +179,13 @@ impl Reads {
     }
 }
 
+impl Asked {
+    /// The Georeference pane's automatic fit: a newer one takes its place at every edit, so its being cancelled is no news.
+    fn supersedable(&self) -> bool {
+        matches!(self.then, Some(Completion::WorkflowGeorefFit(_)))
+    }
+}
+
 /// A command asked for, with where it was asked: the project, map and layer then open.
 /// A reload also retains its source and confirmed editable state until it lands.
 struct Asked {
@@ -227,6 +244,8 @@ enum Completion {
     WorkflowMeasure(u64),
     Profile(u64),
     WorkflowGeoref(u64),
+    /// The Georeference pane's automatic fit of its points ([`crate::analysispane::georef_fit_ran`]).
+    WorkflowGeorefFit(u64),
     ImageGrid(u64),
     InfoChart(u64),
     DelimitedText(Box<crate::dialogs::CsvRetry>),
@@ -254,6 +273,7 @@ impl Completion {
             Self::WorkflowMeasure(request) => crate::analysispane::measure_ran(app, request, result),
             Self::Profile(request) => crate::workspacepanes::profile_ran(app, request, result),
             Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
+            Self::WorkflowGeorefFit(request) => crate::analysispane::georef_fit_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
             Self::DelimitedText(retry) => crate::dialogs::csv_add_landed(app, *retry, result),
@@ -368,6 +388,11 @@ pub(crate) fn run_workflow_georef(app: &mut RustGisApp, command: &'static str, p
     run_presented(app, command, p, Some(Completion::WorkflowGeoref(request)), None, None)
 }
 
+/// Gives the Georeference pane's automatic fit (`raster.gcpFit`) to the attempt numbered `request`, through every outcome.
+pub(crate) fn run_georef_fit(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "raster.gcpFit", p, Some(Completion::WorkflowGeorefFit(request)), None, None)
+}
+
 pub(crate) fn run_info_chart(app: &mut RustGisApp, p: Value, request: Option<u64>) -> Result<Value, String> {
     run_presented(app, "info.chart", p, request.map(Completion::InfoChart), None, None)
 }
@@ -441,7 +466,9 @@ fn run_presented(
         if matches!(command, "layer.reloadData" | "map.reloadTiles") {
             crate::diskwatch::reading(app, command, &p);
         }
+        app.ui.quiet_failure = matches!(then, Some(Completion::WorkflowGeorefFit(_)));
         let r = app.run(command, p);
+        app.ui.quiet_failure = false;
         return answered(app, then, r);
     }
     // Data asked for while a project opens is for that project: asked for there once it opens, as
@@ -542,7 +569,9 @@ fn run_presented(
         match reads::read_ahead(&mut app.session, command, &p) {
             Ok(ahead) => Some(ahead),
             Err(error) => {
-                app.command_failed(command, &error, notice_mark);
+                if !matches!(then, Some(Completion::WorkflowGeorefFit(_))) {
+                    app.command_failed(command, &error, notice_mark);
+                }
                 not_run(app, then, error.clone());
                 return Err(error);
             }
@@ -716,7 +745,12 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
 
 /// Leaves every read still waiting, for the status bar's Cancel on the one that ran.
 fn leave_waiting(app: &mut RustGisApp) {
-    let waiting = std::mem::take(&mut app.reads.waiting);
+    let (fits, waiting): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut app.reads.waiting).into_iter().partition(Asked::supersedable);
+    // The pane's own fit is no news; it is told why it didn't run all the same.
+    for asked in fits {
+        let what = called(asked.command, &asked.what).to_string();
+        not_run_asked(app, &asked, crate::i18n::fmt("{what} was cancelled before starting", &[("what", &what)]));
+    }
     let n = waiting.len();
     let left_too = match n {
         1 => tl!("The one waiting after it was left too").to_string(),
@@ -783,7 +817,10 @@ fn not_run(app: &mut RustGisApp, then: Option<Completion>, why: String) {
 fn leave(app: &mut RustGisApp, left: &mut Vec<(String, Gone)>, asked: &Asked, why: Gone) {
     let what = called(asked.command, &asked.what).to_string();
     not_run_asked(app, asked, crate::i18n::fmt("{what} was left: {why}", &[("what", &what), ("why", &why.to_string())]));
-    left.push((what, why));
+    // The pane's own fit is no news (it is asked again of the points the pane holds).
+    if !asked.supersedable() {
+        left.push((what, why));
+    }
 }
 
 /// What a command asked for is called in a notice: a script, an unnamed model or anything else
@@ -1017,7 +1054,9 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
         };
         if refuses_inline {
             let why = crate::i18n::fmt("The background worker could not start ({error}). Retry the command.", &[("error", &e.to_string())]);
-            app.session.notify(why.clone(), true);
+            if !asked.supersedable() {
+                app.session.notify(why.clone(), true);
+            }
             not_run_asked(app, &asked, why.clone());
             return Err(why);
         }
@@ -1147,13 +1186,18 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
         Ok(read) => read,
         Err(error) => {
             let notice_mark = app.session.notice_mark();
-            app.command_failed(asked.command, &error, notice_mark);
+            if !asked.supersedable() {
+                app.command_failed(asked.command, &error, notice_mark);
+            }
             // It never landed: what it was to add wasn't added. Anything else may have changed
             // meanwhile, so nothing more is said.
             let file = added(&asked);
             let outcome = crate::diagnosticlog::pre_land_outcome(asked.command);
             let on = app.session.started_on(asked.opened, asked.map, asked.layer);
             app.session.keep_failure_as(notice_mark, asked.command, &error, on, file, outcome);
+            if asked.supersedable() {
+                app.session.withdraw_error_notices_since(notice_mark);
+            }
             not_run_asked(app, &asked, error.clone());
             return Err(error);
         }
@@ -1179,7 +1223,9 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     let was = app.session.opened;
     let file = added(&asked);
     let outer = app.ui.landing_read_recording.replace(asked.recording);
+    app.ui.quiet_failure = asked.supersedable();
     let r = app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer);
+    app.ui.quiet_failure = false;
     app.ui.landing_read_recording = outer;
     // What was asked for after the open (data dropped with it, data named after it on the command
     // line, a file chosen from meanwhile) goes into the project it opened.
@@ -1235,6 +1281,11 @@ fn land_reads(app: &mut RustGisApp) -> bool {
     for asked in std::mem::take(&mut app.reads.cancelled) {
         let what = called(asked.command, &asked.what).to_string();
         let why = crate::i18n::fmt("{what} was cancelled before starting", &[("what", &what)]);
+        // The pane's own fit is taken over by a newer one at every edit of the points: nothing to say of it.
+        if asked.supersedable() {
+            not_run_asked(app, &asked, why);
+            continue;
+        }
         match cancelled.iter_mut().find(|(w, _)| *w == what) {
             Some((_, n)) => *n += 1,
             None => cancelled.push((what, 1)),
@@ -1290,7 +1341,9 @@ fn land_reads(app: &mut RustGisApp) -> bool {
                     } else {
                         crate::i18n::fmt("{tool} of {what} was cancelled", &[("tool", tl_raw!(job.name)), ("what", &job.asked.what)])
                     };
-                    app.session.notify(said.clone(), false);
+                    if !job.asked.supersedable() {
+                        app.session.notify(said.clone(), false);
+                    }
                     not_run_asked(app, &job.asked, said);
                     if waiting_left {
                         leave_waiting(app);
@@ -1800,6 +1853,23 @@ mod tests {
         // Other files' contents are added where the command runs, as before.
         app.run("layer.addDataBytes", json!({"fileName": "a.csv", "data": "bgoxCg=="})).unwrap();
         assert!(app.reads.job.is_none());
+    }
+
+    /// #6267: the Georeference pane's own fit, left with the reads waiting after a Cancel, makes no notice: it is asked again of
+    /// the points the pane holds. What else waited is still said.
+    #[test]
+    fn the_panes_own_fit_left_with_the_waiting_reads_makes_no_notice() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        let points = json!([[0, 0, 10.0, 50.0], [40, 0, 10.4, 50.0], [0, 20, 10.0, 49.8], [40, 20, 10.4, 49.8]]);
+        let fit = json!({"points": points, "transform": "affine"});
+        // The first runs on a thread of its own and the second waits behind it.
+        run_georef_fit(&mut app, fit.clone(), 1).unwrap();
+        run_georef_fit(&mut app, fit, 2).unwrap();
+        assert_eq!(app.reads.georef_fits_live(), 2);
+        leave_waiting(&mut app);
+        assert_eq!(app.reads.waiting.len(), 0, "the waiting fit is left");
+        assert!(app.session.notices.iter().all(|n| !n.text.contains("waiting after")), "{:?}", app.session.notices);
     }
 
     /// Adding a database on a server in the app connects and probes its tables on the read thread,
