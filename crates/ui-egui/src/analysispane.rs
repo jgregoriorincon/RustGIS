@@ -1300,8 +1300,9 @@ fn georef_change_crs(app: &RustGisApp, change: &CrsChange) -> Crs {
 /// system are no longer shown.
 fn georef_crs_apply(app: &mut RustGisApp, change: CrsChange, rows: Option<GeorefRows>) {
     let to = georef_change_crs(app, &change);
-    // The system it already is, with nothing brought along: what is shown stays.
-    let same = to == georef_entry_crs(app) && rows.is_none() && change.then_transform.is_none();
+    // The system it already is, with nothing brought along: what is shown stays (the transformation set with it is an ordinary
+    // change of transformation, which what is shown follows by itself).
+    let same = to == georef_entry_crs(app) && rows.is_none();
     let typed = has_typed_points(&app.workflow) || rows.is_some();
     let w = &mut app.workflow;
     w.georef_crs_replace = None;
@@ -6128,6 +6129,26 @@ mod tests {
         let said = app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone());
         assert!(said.is_some_and(|a| a.is_err_and(|why| !why.is_empty())), "the refusal is kept for the pane");
         assert!(app.session.notices.iter().all(|n| !n.error), "and no failure was said");
+    }
+
+    /// #6267: Shift and scale only over points already in WGS 84 is an ordinary change of transformation: a stopped fit stays stopped.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shift_and_scale_over_degree_points_keeps_a_stopped_fit() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        four_points(&mut app);
+        app.workflow.georef_table_crs = Some(Crs::LonLat);
+        autofit_at(&mut app, 10.0);
+        autofit_at(&mut app, 11.0);
+        let request = app.workflow.georef_auto_request;
+        georef_fit_ran(&mut app, request, crate::Landed::NotRun("Control Point Fit was cancelled".into()));
+        georef_transform_changed_to(&mut app, "Shift and scale only");
+        georef_transform_changed_to(&mut app, "Affine");
+        autofit_at(&mut app, 12.0);
+        autofit_at(&mut app, 13.0);
+        assert!(app.workflow.georef_auto.as_ref().is_some_and(|a| a.stopped && a.holds(&app)), "still stopped");
+        assert_eq!(app.workflow.georef_auto_request, request, "no new fit: no point changed");
     }
 
     /// #6267: choosing a transformation after Compare All keeps its table (it is of the points), while editing a point drops it.
