@@ -3214,7 +3214,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   The pane fits the points by itself with the chosen transformation, once they, the transformation and the scan have
   stayed as they are for a moment (so typing a cell makes one fit), and shows the RMSE and each point's residual and
   leave-one-out error (the browser leaves the leave-one-out error to **Compare All**); it asks for no fit while fewer points are switched on than the transformation needs, a cell isn't a number yet or
-  there are more than 1000 points, and says why. In the browser a spline of more than 250 points isn't fitted by
+  there are more than 1000 points, and says why. A spline of more than 250 points isn't fitted by
   itself: use **Compare All** or Apply. **Compare All** shows the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the
   table. A warp, the pane's fit and Compare All run on a thread of their own with progress and Cancel, and so does

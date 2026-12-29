@@ -788,16 +788,14 @@ fn georef_fit_params(app: &RustGisApp) -> Result<Option<Value>, String> {
     if rows.len() > max {
         return Err(crate::i18n::fmt("A fit takes at most {max} points", &[("max", &max.to_string())]));
     }
-    // The browser has no thread to make it on: a spline this big would hold the window.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let most = rustgis_engine::analysis::georef::MAX_SPLINE_LEAVE_ONE_OUT;
-        if transform == Some("spline") && on > most {
-            return Err(crate::i18n::fmt(
-                "Use Compare All or Apply: a spline of more than {max} points isn't fitted here by itself",
-                &[("max", &most.to_string())],
-            ));
-        }
+    // A spline is an n³ solve with no Cancel inside the engine, and the pane asks again at every pause: a bigger one is left to
+    // Compare All and Apply (in the browser it would also hold the window).
+    let most = rustgis_engine::analysis::georef::MAX_SPLINE_LEAVE_ONE_OUT;
+    if transform == Some("spline") && on > most {
+        return Err(crate::i18n::fmt(
+            "Use Compare All or Apply: a spline of more than {max} points isn't fitted here by itself",
+            &[("max", &most.to_string())],
+        ));
     }
     // In the browser the leave-one-out refits are as many as the points and would hold the window too.
     Ok(Some(if cfg!(target_arch = "wasm32") {
@@ -808,8 +806,8 @@ fn georef_fit_params(app: &RustGisApp) -> Result<Option<Value>, String> {
 }
 
 /// Starts the fit of the points as they are now: a newer one takes the place of an older one still waiting or made.
-// A spline of up to `MAX_POINTS` points is an n³ solve with no Cancel inside the engine: on the desktop it holds the read queue for as
-// long as it takes, as an Apply's does, and the next fit takes its place when it ends. The browser caps it (see `georef_fit_params`).
+// A spline of up to `MAX_SPLINE_LEAVE_ONE_OUT` points is an n³ solve with no Cancel inside the engine: it holds the read queue for as
+// long as it takes, as an Apply's does, and the next fit takes its place when it ends. A bigger one isn't asked (`georef_fit_params`).
 fn georef_start_fit(app: &mut RustGisApp) {
     let inputs = GeorefFitInputs::of(app);
     let asked = georef_fit_params(app);
@@ -6095,6 +6093,28 @@ mod tests {
         app.workflow.transform = "Affine".into();
         assert_eq!(settled(&mut app, 40.0), Some(Err(String::new())), "no points, nothing to say");
         assert_eq!(app.reads.georef_fits_live(), 0, "no fit was asked of any of them");
+    }
+
+    /// #6267: a spline of more points than its leave-one-out is made for is left to Compare All and Apply: no fit is asked by itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_big_spline_asks_for_no_fit_by_itself() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let most = rustgis_engine::analysis::georef::MAX_SPLINE_LEAVE_ONE_OUT;
+        app.workflow.georef = (0..=most)
+            .map(|i| (true, [i.to_string(), (i * 7 % 13).to_string(), format!("{}", 10.0 + i as f64 * 0.01), "50.0".into()]))
+            .collect();
+        app.workflow.transform = "Thin Plate Spline".into();
+        autofit_at(&mut app, 10.0);
+        autofit_at(&mut app, 11.0);
+        let said = app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone());
+        assert!(said.is_some_and(|a| a.is_err_and(|why| why.contains("250"))), "it says why");
+        assert_eq!(app.reads.georef_fits_live(), 0, "and no fit was asked");
+        app.workflow.georef.truncate(most);
+        autofit_at(&mut app, 12.0);
+        autofit_at(&mut app, 13.0);
+        assert_eq!(app.reads.georef_fits_live(), 1, "250 points are fitted by itself");
     }
 
     /// #6267: a transformation that needs more points than are switched on is not asked of the engine, which would refuse it
