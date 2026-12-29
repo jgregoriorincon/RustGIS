@@ -24,6 +24,7 @@ mod legend_heat;
 mod legend_hidden;
 mod legend_left_out;
 mod legend_levels;
+mod legend_line_patch;
 mod legend_own_patch;
 mod legend_patch;
 mod legend_patch_shape;
@@ -1170,6 +1171,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -1242,6 +1244,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -1370,6 +1373,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -2093,6 +2097,7 @@ fn frame_coverage_leaves_out_layers_that_only_outline() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     assert!(!only_outlines(l), "No Fill's symbols leave a class's stacked fill drawn");
     l.no_fill = Some(rustgis_map::NoFill::Override);
@@ -2160,6 +2165,7 @@ fn frame_coverage_leaves_out_one_colour_fills_beside_classes() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     let beside_classes = count(&mut map);
@@ -2194,6 +2200,7 @@ fn frame_coverage_leaves_out_one_colour_fills_beside_classes() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     let drawn = |map: &mut Map, judged: (f64, f64)| {
@@ -2234,6 +2241,7 @@ fn a_legends_rows_go_into_columns() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     let opts = || LegendOptions {
@@ -2342,6 +2350,7 @@ fn classed_point_map(classes: Vec<(String, rustgis_map::Symbol)>, small: rustgis
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     })
 }
@@ -2482,6 +2491,7 @@ fn point_rows_map(n: usize, symbol_size: Option<f64>) -> Map {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     map
@@ -2816,6 +2826,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -3328,6 +3339,7 @@ fn a_legend_shows_a_layers_label() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     let labels =
@@ -3443,6 +3455,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     // How far down the legend draws, in pixels.
@@ -6246,6 +6259,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6324,6 +6338,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6384,6 +6399,7 @@ fn a_legends_wrapped_title_leaves_its_subtitle_room_in_the_box() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6460,6 +6476,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -9800,6 +9817,7 @@ fn a_legend_draws_a_point_as_the_map_does() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     });
     let got = point_legend(&map);
@@ -10321,6 +10339,7 @@ fn a_legend_draws_a_polygons_stacked_fills() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     });
     let pm = point_legend(&map);
@@ -10516,6 +10535,7 @@ fn a_legend_draws_a_class_with_its_own_marks() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     });
     let got = point_legend(&map);
@@ -10687,6 +10707,7 @@ fn a_class_row_takes_the_wide_column_in_a_legends_size() {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     });
     // The layer's name over the class: a row of 15 and one of 48, 6 + 48 + 6 before its label.

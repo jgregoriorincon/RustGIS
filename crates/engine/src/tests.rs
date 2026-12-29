@@ -90,6 +90,8 @@ mod services_own;
 mod unplaced_gp;
 #[path = "tests/unplaced_read_coded.rs"]
 mod unplaced_read_coded;
+#[path = "tests/unread_settings.rs"]
+mod unread_settings;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/wfs_cut_answers.rs"]
 mod wfs_cut_answers;
@@ -395,6 +397,10 @@ mod layout_off_page;
 /// An element's name is its own, and addresses it (#4352).
 #[path = "tests/layout_element_names.rs"]
 mod layout_element_names;
+
+/// The heading over Unique Values' classes (#2549).
+#[path = "tests/unique_heading.rs"]
+mod unique_heading;
 
 /// A raster's stretch and enhancement past their ranges in a file (#4577).
 #[path = "tests/raster_ranges.rs"]
@@ -7340,6 +7346,8 @@ fn hostile_junk() -> Vec<Value> {
         json!({"kind": "legend", "element": 1, "patchWidth": -1e308, "patchHeight": 1e308}),
         json!({"kind": "legend", "element": 1, "patchShape": [{"x": f64::MAX}]}),
         json!({"kind": "legend", "element": 1, "patchShape": "x".repeat(5000)}),
+        json!({"kind": "legend", "element": 1, "linePatch": [{"x": f64::MAX}]}),
+        json!({"kind": "legend", "element": 1, "linePatch": "x".repeat(5000)}),
         json!({"kind": "legend", "element": 1, "wrapWidth": [{"x": f64::MAX}]}),
         json!({"kind": "legend", "element": 1, "wrapWidth": 1e308}),
         json!({"kind": "legend", "element": 1, "layerOrder": vec!["x".repeat(64); 1001]}),
@@ -9295,7 +9303,7 @@ fn a_kept_class_order_requires_a_reader_that_keeps_it() {
         labels: s.map().layer_by_name("Countries").unwrap().labels.clone(),
         transparency: 0.0,
         stroke_repairs: Default::default(),
-        levels_unread: 0,
+        levels_unread: Default::default(),
     };
     s.run("layer.orderClasses", &json!({"layer": "Countries", "by": "name"})).unwrap();
     assert_eq!(requires(&mut s), None);
@@ -13437,19 +13445,21 @@ fn analysis_workflows_models_scripts_and_raster_functions() {
     assert!(r["layer"].as_u64().is_some());
     // Viewshed and line of sight: the wall at column 30 hides what's beyond it.
     // On the flat northern edge: everything west of the wall is in view.
+    // Bilinear heights are the default: on this hill and wall they see at least what the nearest
+    // cells do (a cell nearer the top no longer stands in for the ground), and little more. Any
+    // other name, or a value that isn't one, is refused, saying which there are.
+    let mark = s.notice_mark();
     let v = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2})).unwrap();
     assert!(v["visibleCells"].as_u64().unwrap() > 100, "{v}");
-    // Bilinear heights read the ground between cells: on this hill and wall they see at least
-    // what the nearest cells do (a cell nearer the top no longer stands in for the ground), and
-    // little more. Any other name, or a value that isn't one, is refused, saying which there are.
-    let mark = s.notice_mark();
     let b = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2, "heights": "Bilinear"})).unwrap();
-    let (near, bil) = (v["visibleCells"].as_u64().unwrap(), b["visibleCells"].as_u64().unwrap());
+    let n = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2, "heights": "nearest"})).unwrap();
+    let (def, bil, near) = (v["visibleCells"].as_u64().unwrap(), b["visibleCells"].as_u64().unwrap(), n["visibleCells"].as_u64().unwrap());
+    assert_eq!(def, bil, "default viewshed should use bilinear heights");
     assert!(bil >= near && bil <= near + near / 10, "nearest {near}, bilinear {bil}");
     // A DEM with every cell holding data: nothing to say about ground with none, and the answer
     // says none.
     assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark).iter().map(|n| &n.text).collect::<Vec<_>>());
-    for a in [&v, &b] {
+    for a in [&v, &b, &n] {
         assert_eq!((&a["acrossNoData"], &a["readNearest"]), (&json!(0), &json!(0)), "{a}");
     }
     for bad in [json!("cubic"), json!(1)] {
@@ -14228,6 +14238,54 @@ fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
             Ok(_) => assert!(!changed, "{command}: a changed value landed"),
             Err(e) => assert!(changed && e.contains("again"), "{command}: {e}"),
         }
+    }
+}
+
+/// A script that updates a layer held in Web Mercator and then converts labels takes the annotation
+/// made ahead: the rows its copy and this map each converted are equal, not shared (#6133). With the
+/// layer changed here meanwhile its lines run again, so the annotation shows it as it is now.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_converts_labels_beside_a_layer_a_line_before_it_updated() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::raster::Crs::WebMercator;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType};
+    use rustgis_geom::Coord;
+    for (converted, changed, updates) in
+        [("Roads", false, true), ("Towns", false, true), ("Roads", true, true), ("Towns", true, true), ("Roads", true, false)]
+    {
+        let mut s = Session::new(Project::default());
+        for (name, y) in [("Roads", 45.0), ("Towns", 45.3)] {
+            let mut ds = Dataset::new(name, GeometryType::Polyline, vec![Field::new("n", FieldType::Integer)]);
+            for x in [10.0, 11.0] {
+                let line = vec![Coord::new(x, y), Coord::new(x + 0.5, y + 0.1)];
+                ds.push(Some(Geometry::Line(vec![line])), vec![rustgis_data::Value::Int(1)]);
+            }
+            ds.hold_as(WebMercator, Some(WebMercator)).unwrap();
+            crate::cmd::layer::add_dataset(&mut s, ds);
+            s.run("labels.by", &json!({"layer": name, "text": "n"})).unwrap();
+        }
+        s.run("map.zoomFull", &json!({})).unwrap();
+        let update = json!({"tool": "calculateGeometry", "params": {"input": "Roads"}});
+        let convert = format!("labels.convert {}", json!({"layer": converted}));
+        let script = if updates { format!("gp.run {update}\n{convert}") } else { convert };
+        let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap();
+        let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+        if changed {
+            s.run("edit.setValue", &json!({"layer": converted, "row": 1, "field": "n", "value": 2})).unwrap();
+        }
+        let landed = crate::cmd::reads::read_land(&mut s, read);
+        if !updates {
+            // No line before it to run again: what was made ahead is refused.
+            assert!(landed.unwrap_err().contains("convert again"));
+            continue;
+        }
+        landed.unwrap();
+        let made = &s.map().layer_by_name(&format!("{converted} Annotation")).unwrap().dataset;
+        let text = made.field_index("TEXT").unwrap();
+        let mut said: Vec<_> = made.features.rows().map(|row| row.value(text) == rustgis_data::ValueRef::Text("2")).collect();
+        said.sort_unstable();
+        assert_eq!(said, [false, changed], "{converted}");
     }
 }
 
@@ -26728,7 +26786,7 @@ fn geocoding_skips_addresses_too_long_for_the_server() {
 
 /// Serves `body` with byte ranges (`Range: bytes=a-b` answered 206) until the test ends; returns
 /// the base address and the count of bytes sent.
-fn serve_ranges(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+pub(crate) fn serve_ranges(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     serve_file(body, true)
 }
 
@@ -27285,6 +27343,68 @@ fn a_stac_data_cube_on_the_time_slider() {
         .unwrap_err();
     assert!(e.contains("same scale and offset"), "{e}");
     // Files behind the Planetary Computer's signed addresses are refused by `cmd::stac`'s own tests: a local API is never it.
+}
+
+/// `stac.addCube`'s parameters for a cube of two tiles and two dates, its files at `files`, their names
+/// ending in `ext`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn small_stac_cube(files: &str, ext: &str) -> Value {
+    let item = |tile: &str, date: &str| {
+        json!({"type": "Feature", "id": format!("{tile}{date}"), "collection": "cube", "bbox": [10, 45, 11, 46], "geometry": null,
+            "properties": {"datetime": format!("{date}T00:00:00Z"), "bdc:tiles": [tile]},
+            "assets": {"NDVI": {"href": format!("{files}/{tile}-{date}{ext}")}}})
+    };
+    let found =
+        json!({"type": "FeatureCollection", "features": [item("T1", "2024-01-01"), item("T1", "2024-01-17"), item("T2", "2024-01-01")]});
+    let (api, _) = serve_ranged_files(vec![("/v1/search".into(), found.to_string().into_bytes())]);
+    json!({"url": format!("{api}/v1"), "collection": "cube", "asset": "NDVI", "bbox": [10, 45, 11, 46],
+        "start": "2024-01-01", "end": "2024-01-31", "range": "auto"})
+}
+
+/// A STAC cube read off the window (#2008) adds what the command adds where it is called, though
+/// the map's view and slider changed while it was read; one that can't be added leaves the map alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stac_cube_read_off_the_window_is_the_one_read_here() {
+    use rustgis_analysis::control::Control;
+    let (files, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let p = small_stac_cube(&files, ".tif");
+    let mut here = Session::new(Project::default());
+    let answer = here.run("stac.addCube", &p).unwrap();
+    assert_eq!((answer["tiles"].as_u64(), answer["dates"].as_u64(), answer["rangeFrom"].as_str()), (Some(2), Some(2), Some("sample")));
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "stac.addCube", &p).unwrap().run(&Control::new()).unwrap();
+    assert!(s.map().tiles.is_empty(), "nothing is added before it lands");
+    s.run("time.set", &json!({"dates": ["2023-01-01"]})).unwrap();
+    assert_eq!(crate::cmd::reads::read_land(&mut s, read).unwrap(), answer);
+    let layers = |s: &Session| s.map().tiles.iter().map(|t| (t.name.clone(), t.time_urls.clone())).collect::<Vec<_>>();
+    assert_eq!(layers(&s), layers(&here));
+    assert_eq!(s.run("time.info", &Value::Null).unwrap()["steps"], 3, "the slider keeps its own date");
+    // A file that isn't cloud-optimised is refused from its header, not downloaded whole.
+    let (plain, _) = serve_ranges(b"not a GeoTIFF at all".repeat(64));
+    let mut bad = small_stac_cube(&plain, ".tif");
+    bad["range"] = json!([0, 1]);
+    let before = layers(&s);
+    let read = crate::cmd::reads::read_ahead(&mut s, "stac.addCube", &bad).unwrap().run(&Control::new());
+    let failed = read.and_then(|read| crate::cmd::reads::read_land(&mut s, read)).unwrap_err();
+    assert!(failed.contains("T1-2024-01-01.tif"), "{failed}");
+    assert_eq!(layers(&s), before);
+    // Addresses that don't name a GeoTIFF, found to be ones as they are read.
+    let unnamed = small_stac_cube(&files, "");
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "stac.addCube", &unnamed).unwrap().run(&Control::new()).unwrap();
+    assert_eq!(crate::cmd::reads::read_land(&mut s, read).unwrap()["tiles"], 2);
+    assert_eq!((s.map().tiles.len(), s.take_url_requests().len()), (2, 0));
+    // Tile layers added while it was read leave room for one of its two: none lands.
+    let mut full = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut full, "stac.addCube", &p).unwrap().run(&Control::new()).unwrap();
+    for i in 1..rustgis_map::tiles::MAX_TILE_LAYERS {
+        full.run("map.addTiles", &json!({"url": format!("https://o{i}.example.com/{{z}}/{{x}}/{{y}}.png"), "overlay": true})).unwrap();
+    }
+    let before = layers(&full);
+    let refused = crate::cmd::reads::read_land(&mut full, read).unwrap_err();
+    assert!(refused.contains("at most 32 tile layers"), "{refused}");
+    assert_eq!(layers(&full), before);
 }
 
 /// A plugin's command in the app (`leave_downloads`) adds a STAC data cube as the command line
@@ -50233,6 +50353,8 @@ fn export_raster_puts_a_tile_layer_s_tiles_together() {
     let raster = s.map().layers.iter().find(|l| l.is_raster()).map(|l| l.name.clone()).unwrap();
     let e = s.run("share.exportRaster", &json!({"layer": raster, "path": at(&dir.join("r.tif")), "bbox": [0, 0, 1, 1]})).unwrap_err();
     assert!(e.contains("for a tile layer"), "{e}");
+    // That layer reads the file now, so the rest is written beside it.
+    let path = dir.join("beside.tif");
     // Lossy both ways: a box where nothing is drawn (the see-through quarter) says so…
     let warned = |s: &Session, n: usize, what: &str| {
         s.notices[n..].iter().any(|x| x.severity == rustgis_data::diagnostics::Severity::Warning && x.text.contains(what))
