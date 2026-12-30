@@ -2122,12 +2122,12 @@ struct ErrorColumns {
     without: bool,
 }
 
-/// The widths below which each optional column of [`ErrorColumns`] is left out, as the table is wide (points; the four cells, the
-/// box, the length and the buttons take about 440 of it).
+/// The widths of the table from which each optional column of [`ErrorColumns`] is shown (points; the four cells, the box, the
+/// length and the buttons take about 440 of it).
 const BAR_FROM: f32 = 500.0;
 const OFFSETS_FROM: f32 = 600.0;
 const WITHOUT_FROM: f32 = 700.0;
-/// A column of data is as wide as the others from this much each, and no wider than the second.
+/// Each column of data is as wide as the others from this much, and at most `EVEN_UP_TO` wide.
 const EVEN_FROM: f32 = 90.0;
 const EVEN_UP_TO: f32 = 150.0;
 /// The widths of the fit's columns in a narrow dock.
