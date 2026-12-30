@@ -70,32 +70,45 @@ const GEOREF_HISTORY_BYTES: usize = 8 << 20;
 /// A point of the table, shared by the steps that hold it as it is: a step costs the rows that changed, not the table.
 type SharedRow = std::sync::Arc<(bool, [String; 4])>;
 
-/// What the control points table was at a moment (#6411): the rows with the system they are in, the layer that owns them and
-/// the transformation chosen. Undo or Redo brings the system and the transformation back only when the change it takes back
-/// altered them (a load, Convert Points); one chosen on its own, since, stays.
+/// What a row takes of memory: the row itself and what is typed in it.
+fn row_bytes(row: &SharedRow) -> usize {
+    size_of::<(bool, [String; 4])>() + row.1.iter().map(String::capacity).sum::<usize>()
+}
+
+/// What the control points table was at a moment (#6411): the rows with the system they are in, the layer that owns them, the
+/// transformation chosen and the system new points are typed in. Undo and Redo bring all of it back, but for the transformation:
+/// that comes back only for a step whose own change altered it (a load, Convert Points); one chosen on its own since stays.
 #[derive(Clone)]
 struct GeorefStep {
     rows: Vec<SharedRow>,
     crs: Option<Crs>,
     owner: Option<(u64, u64)>,
     transform: String,
-    crs_moved: bool,
+    /// The system chosen for points to come (the Points system list).
+    crs_pref: Option<Crs>,
     transform_moved: bool,
 }
 
 impl GeorefStep {
     /// The table as it is, sharing the rows `old` holds that are still the same at its ends.
     fn of(w: &Workflow, old: &[SharedRow]) -> Self {
-        let (rows, n) = (&w.georef, w.georef.len().min(old.len()));
-        let head = (0..n).take_while(|i| *old[*i] == rows[*i]).count();
-        let tail = (0..n - head).take_while(|k| *old[old.len() - 1 - k] == rows[rows.len() - 1 - k]).count();
+        let rows = &w.georef;
+        let head = old.iter().zip(rows).take_while(|(a, b)| ***a == **b).count();
+        let room = old.len().min(rows.len()) - head;
+        let tail = old.iter().rev().zip(rows.iter().rev()).take(room).take_while(|(a, b)| ***a == **b).count();
         let rows = rows
             .iter()
             .enumerate()
-            .map(|(i, row)| match () {
-                _ if i < head => old[i].clone(),
-                _ if i >= rows.len() - tail => old[old.len() - (rows.len() - i)].clone(),
-                _ => SharedRow::new(row.clone()),
+            .map(|(i, row)| {
+                let from_end = rows.len() - i;
+                let same = if i < head {
+                    old.get(i)
+                } else if from_end <= tail {
+                    old.len().checked_sub(from_end).and_then(|j| old.get(j))
+                } else {
+                    None
+                };
+                same.cloned().unwrap_or_else(|| SharedRow::new(row.clone()))
             })
             .collect();
         Self {
@@ -103,7 +116,7 @@ impl GeorefStep {
             crs: w.georef_table_crs,
             owner: w.georef_owner,
             transform: w.transform.clone(),
-            crs_moved: false,
+            crs_pref: w.georef_crs_pref,
             transform_moved: false,
         }
     }
@@ -112,9 +125,9 @@ impl GeorefStep {
     fn with_cell(&self, (row, col): (usize, usize), text: &str) -> Option<Self> {
         let old = self.rows.get(row).filter(|r| r.1.get(col).is_some_and(|c| c != text))?;
         let mut changed = (**old).clone();
-        changed.1[col] = text.to_string();
+        *changed.1.get_mut(col)? = text.to_string();
         let mut step = self.clone();
-        step.rows[row] = SharedRow::new(changed);
+        *step.rows.get_mut(row)? = SharedRow::new(changed);
         Some(step)
     }
 
@@ -144,7 +157,7 @@ struct GeorefHistory {
     redo: Vec<GeorefStep>,
     /// The cell being typed in and what it holds, while its edit is not yet a step: if something else changes the table
     /// before the cell lets go, the typing is a step of its own.
-    edit: Option<((usize, usize), String)>,
+    typed: Option<((usize, usize), String)>,
     /// A load or Convert Points made the change of system or transformation of this frame: a step even if no row changed.
     operation: bool,
     /// Older steps were let go for the step or byte limit.
@@ -161,14 +174,12 @@ impl GeorefHistory {
         let mut bytes = 0;
         for step in self.undo.iter().chain(&self.redo) {
             bytes += step.rows.capacity() * size_of::<SharedRow>() + step.transform.capacity();
-            for row in step.rows.iter().filter(|r| seen.insert(std::sync::Arc::as_ptr(r))) {
-                bytes += size_of::<(bool, [String; 4])>() + row.1.iter().map(String::capacity).sum::<usize>();
-            }
+            bytes += step.rows.iter().filter(|r| seen.insert(std::sync::Arc::as_ptr(r))).map(row_bytes).sum::<usize>();
         }
         bytes
     }
 
-    /// Keeps a step each way (the oldest goes first) within the limits, and says so when one went.
+    /// Keeps a step each way, the oldest going first past the step limit, and says so when one went.
     fn push(&mut self, redo: bool, step: GeorefStep) {
         let steps = if redo { &mut self.redo } else { &mut self.undo };
         steps.push(step);
@@ -176,8 +187,23 @@ impl GeorefHistory {
             steps.remove(0);
             self.dropped = true;
         }
+    }
+
+    /// Lets steps go while what they hold on their own is past the byte limit. Called once the base is the table that stays:
+    /// the rows a step shares with it are the table's, not the history's. Only the farthest step of a stack can go (a middle
+    /// one would make Undo or Redo jump over a change), the one that frees more when only one of them holds the big rows.
+    fn fit(&mut self) {
         while self.bytes() > GEOREF_HISTORY_BYTES {
-            let steps = if self.undo.is_empty() { &mut self.redo } else { &mut self.undo };
+            let mut owners = std::collections::HashMap::new();
+            let rows = self.base.iter().chain(&self.undo).chain(&self.redo).flat_map(|s| &s.rows);
+            for row in rows {
+                *owners.entry(std::sync::Arc::as_ptr(row)).or_insert(0usize) += 1;
+            }
+            let alone = |s: Option<&GeorefStep>| -> usize {
+                s.map_or(0, |s| s.rows.iter().filter(|r| owners.get(&std::sync::Arc::as_ptr(r)) == Some(&1)).map(row_bytes).sum())
+            };
+            let from_redo = self.undo.is_empty() || alone(self.redo.first()) > alone(self.undo.first());
+            let steps = if from_redo { &mut self.redo } else { &mut self.undo };
             if steps.is_empty() {
                 break;
             }
@@ -190,49 +216,71 @@ impl GeorefHistory {
 /// Once a frame, after the table's owner and system are settled: a change of the rows, not typed into a cell right now, is one
 /// step (#6411), whoever made it (a remove, a pick, a drag, a load). A change of the system, the owner or the transformation
 /// alone is no step (but for a load or Convert Points): the base follows it, so the next step keeps what was true just before it.
+/// A system chosen over points typed (Keep Numbers) ends the history: the steps' numbers were read in the other one.
 fn georef_record(w: &mut Workflow) {
     let Some(mut base) = w.georef_history.base.take() else {
         w.georef_history.base = Some(GeorefStep::of(w, &[]));
         return;
     };
     let operation = std::mem::take(&mut w.georef_history.operation);
-    let (crs_moved, transform_moved) = (base.crs != w.georef_table_crs, base.transform != w.transform);
+    let (system_moved, transform_moved) = (base.crs != w.georef_table_crs, base.transform != w.transform);
     let one = base.lone_cell(&w.georef);
     let typing = w.georef_typing.filter(|t| Some(*t) == one);
-    let follow = |base: &mut GeorefStep, w: &Workflow| {
-        (base.crs, base.owner, base.transform) = (w.georef_table_crs, w.georef_owner, w.transform.clone());
-    };
-    if base.holds(&w.georef) && !(operation && (crs_moved || transform_moved)) {
-        w.georef_history.edit = None;
-        follow(&mut base, w);
-        w.georef_history.base = Some(base);
+    if base.holds(&w.georef) && !(operation && (system_moved || transform_moved)) {
+        let h = &mut w.georef_history;
+        h.typed = None;
+        if system_moved && base.crs.is_some() && w.georef_table_crs.is_some() && !w.georef.is_empty() {
+            let now = GeorefStep::of(w, &base.rows);
+            w.georef_history = GeorefHistory { base: Some(now), ..GeorefHistory::default() };
+            return;
+        }
+        if transform_moved {
+            // A transformation chosen on its own stays through Undo and Redo of any step before it.
+            h.undo.iter_mut().chain(&mut h.redo).for_each(|s| s.transform_moved = false);
+        }
+        (base.crs, base.owner, base.transform, base.crs_pref) =
+            (w.georef_table_crs, w.georef_owner, w.transform.clone(), w.georef_crs_pref);
+        h.base = Some(base);
     } else if let Some(cell) = typing {
         // Typing in a cell is one step, taken when the cell lets go.
-        w.georef_history.edit = Some((cell, w.georef[cell.0].1[cell.1].clone()));
-        follow(&mut base, w);
-        w.georef_history.base = Some(base);
+        let h = &mut w.georef_history;
+        if let Some(text) =
+            w.georef.get(cell.0).and_then(|r| r.1.get(cell.1)).filter(|t| h.typed.as_ref().is_none_or(|(c, held)| *c != cell || held != *t))
+        {
+            h.typed = Some((cell, text.clone()));
+        }
+        h.base = Some(base);
     } else {
         let now = GeorefStep::of(w, &base.rows);
         let h = &mut w.georef_history;
+        // Any change ends Redo, before the pushes below count the bytes the steps hold.
+        h.redo.clear();
         // The cell was typed in, and something else changed the table before it let go: the typing is a step of its own.
         let mut before = base;
-        if let Some((cell, text)) = h.edit.take().filter(|(cell, _)| one != Some(*cell))
+        let mut held = None;
+        if let Some((cell, text)) = h.typed.take().filter(|(cell, _)| one != Some(*cell))
             && let Some(typed) = before.with_cell(cell, &text)
         {
             h.push(false, std::mem::replace(&mut before, typed));
+            // The keyboard moved to another cell in this very frame and typed there: that cell's edit is the one going on, and
+            // the table with the first cell's edit is its baseline, so the whole edit of the cell is one step.
+            held = w.georef_typing.filter(|t| Some(*t) == before.lone_cell(&w.georef));
         }
-        before.crs_moved = before.crs != now.crs;
-        before.transform_moved = before.transform != now.transform;
         // Points typed for another layer than the steps' (the table was emptied in between, so the owner never moved from one
         // layer to the other): Undo would switch the section back over them.
         let other = |s: &GeorefStep| s.owner.zip(now.owner).is_some_and(|(a, b)| a != b);
         if other(&before) || h.undo.iter().chain(&h.redo).any(other) {
             *h = GeorefHistory::default();
+            h.base = Some(now);
+        } else if let Some(cell) = held {
+            h.typed = w.georef.get(cell.0).and_then(|r| r.1.get(cell.1)).map(|text| (cell, text.clone()));
+            h.base = Some(before);
         } else {
+            before.transform_moved = before.transform != now.transform;
             h.push(false, before);
-            h.redo.clear();
+            h.base = Some(now);
         }
-        h.base = Some(now);
+        h.fit();
     }
 }
 
@@ -248,25 +296,31 @@ fn georef_step_back(app: &mut RustGisApp, redo: bool) {
         app.workflow.error = Some(tl!("The layer these points were typed for is gone").to_string());
         return;
     }
+    // Shift and scale only takes degrees: points of a projected system aren't brought back under it (a load or Convert Points
+    // is asked about, and an Undo is not).
+    let transform = if step.transform_moved { &step.transform } else { &w.transform };
+    if georef_shift_label(transform) && step.crs.is_some_and(|crs| crs != Crs::LonLat) {
+        app.workflow.error = Some(
+            tl!("Shift and scale only takes degrees: choose another transformation to bring back points in a projected system").to_string(),
+        );
+        return;
+    }
     // A mark grabbed with the mouse still down names a row of the table as it was.
     crate::mapview::georef_mark_drag_end(app);
     let w = &mut app.workflow;
     let h = &mut w.georef_history;
     let Some(step) = (if redo { h.redo.pop() } else { h.undo.pop() }) else { return };
     let now = h.base.take().unwrap_or_else(|| step.clone());
-    // The way back is the same change the other way: what it altered, it alters again.
-    let (crs_moved, transform_moved) = (step.crs_moved, step.transform_moved);
-    h.push(!redo, GeorefStep { crs_moved, transform_moved, ..now });
+    // The way back is the same change the other way: if it altered the transformation, it alters it again.
+    let moved = step.transform_moved;
+    h.push(!redo, GeorefStep { transform_moved: moved, ..now });
     w.georef = step.rows.iter().map(|row| (**row).clone()).collect();
-    w.georef_owner = step.owner;
-    if crs_moved {
-        w.georef_table_crs = step.crs;
-    }
-    if transform_moved {
+    (w.georef_owner, w.georef_table_crs, w.georef_crs_pref) = (step.owner, step.crs, step.crs_pref);
+    if moved {
         w.transform = step.transform.clone();
     }
-    w.georef_history.base =
-        Some(GeorefStep { crs_moved: false, transform_moved: false, crs: w.georef_table_crs, transform: w.transform.clone(), ..step });
+    w.georef_history.base = Some(GeorefStep { transform_moved: false, transform: w.transform.clone(), ..step });
+    w.georef_history.fit();
     // Rows have other numbers now: a row's pick and selection named the old ones.
     georef_end_edit(w);
     w.georef_selected = None;
@@ -1474,8 +1528,13 @@ fn has_typed_points(w: &Workflow) -> bool {
 /// Whether the transformation chosen is Shift and scale only, which takes degrees.
 /// An empty or unrecognized `transform` falls back to [`GEOREF_DEFAULT`].
 fn georef_shift(w: &Workflow) -> bool {
-    let chosen = if GEOREF_CHOICES.iter().any(|(label, _)| *label == w.transform) { w.transform.as_str() } else { GEOREF_DEFAULT };
-    GEOREF_CHOICES.iter().find(|(label, _)| *label == chosen).is_some_and(|(_, id)| *id == "shift")
+    georef_shift_label(&w.transform)
+}
+
+/// Whether `label` is Shift and scale only (a label that is none of the choices reads as the default).
+fn georef_shift_label(label: &str) -> bool {
+    let chosen = if GEOREF_CHOICES.iter().any(|(l, _)| *l == label) { label } else { GEOREF_DEFAULT };
+    GEOREF_CHOICES.iter().find(|(l, _)| *l == chosen).is_some_and(|(_, id)| *id == "shift")
 }
 
 /// The map's own system as the points' default ([`crate::georefcrs::map_default`]).
@@ -4274,7 +4333,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 if undo.on_hover_text(kept).clicked() {
                     georef_step_back(app, false);
                 }
-                if redo.on_hover_text(tl!("Redo the last change of the points table undone")).clicked() {
+                if redo.on_hover_text(tl!("Bring back the last change of the points table that Undo Points took back")).clicked() {
                     georef_step_back(app, true);
                 }
                 if app.workflow.georef_history.dropped {
@@ -7434,11 +7493,12 @@ mod tests {
         changed(&mut app, |rows| rows[0].1[0] = "9".into());
         app.workflow.georef_typing = Some((0, 1));
         changed(&mut app, |rows| rows[0].1[1] = "8".into());
+        changed(&mut app, |rows| rows[0].1[1] = "85".into());
         app.workflow.georef_typing = None;
         changed(&mut app, |_| {});
         assert_eq!(app.workflow.georef_history.undo.len(), 2, "the edit of the first cell is a step, the second's another");
         georef_step_back(&mut app, false);
-        assert_eq!(app.workflow.georef[0].1[0], "9");
+        assert_eq!(app.workflow.georef[0].1[..2], ["9", &before[0].1[1]], "all of the second cell's edit goes, the first stays");
         georef_step_back(&mut app, false);
         assert_eq!(app.workflow.georef, before);
     }
@@ -7515,18 +7575,34 @@ mod tests {
         assert_eq!(app.workflow.transform, "Projective");
     }
 
-    /// #6411: Keep Numbers after an edit of a row stays when the edit is undone.
+    /// #6411: Keep Numbers over points typed ends the history: the steps' numbers were read in the other system.
     #[test]
-    fn keep_numbers_after_an_edit_is_not_undone_with_it() {
+    fn keep_numbers_over_typed_points_ends_the_history() {
         let mut app = settled_app();
         app.workflow.georef_table_crs = Some(Crs::LonLat);
         georef_record(&mut app.workflow);
         changed(&mut app, |rows| rows[0].1[2] = "11".into());
+        assert_eq!(app.workflow.georef_history.undo.len(), 1);
         app.workflow.georef_table_crs = Some(Crs::Epsg(32613));
         georef_record(&mut app.workflow);
-        assert_eq!(app.workflow.georef_history.undo.len(), 1, "keeping the numbers in another system is no step");
+        let h = &app.workflow.georef_history;
+        assert!(h.undo.is_empty() && h.redo.is_empty(), "nothing before the choice comes back");
+        assert_eq!(app.workflow.georef[0].1[2], "11", "the points stay as they are");
+    }
+
+    /// #6411: Convert Points, then Keep Numbers in a third system: Undo can't put the first system over the one chosen.
+    #[test]
+    fn undo_does_not_put_the_system_before_a_conversion_over_the_one_kept() {
+        let mut app = settled_app();
+        app.workflow.georef_table_crs = Some(Crs::LonLat);
+        georef_record(&mut app.workflow);
+        let converted = app.workflow.georef.clone();
+        georef_crs_apply(&mut app, CrsChange { to: Crs::Epsg(3857), follow: false, then_transform: None }, Some(converted));
+        georef_record(&mut app.workflow);
+        assert_eq!(app.workflow.georef_history.undo.len(), 1);
+        app.workflow.georef_table_crs = Some(Crs::Epsg(32613));
+        georef_record(&mut app.workflow);
         georef_step_back(&mut app, false);
-        assert_eq!(app.workflow.georef[0].1[2], "10.0");
         assert_eq!(app.workflow.georef_table_crs, Some(Crs::Epsg(32613)), "the system chosen stays");
     }
 
@@ -7612,6 +7688,135 @@ mod tests {
         assert_eq!(app.workflow.georef_history.undo.len(), 1);
         georef_step_back(&mut app, false);
         assert_eq!(app.workflow.georef[1].1[3], "50.0");
+    }
+
+    /// #6411: a value over the budget that stays in the live table is the table's, not the history's: a change of another row
+    /// is a step that stays.
+    #[test]
+    fn a_big_value_that_stays_in_the_table_is_not_charged_to_the_history() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| rows[0].1[3] = "9".repeat(GEOREF_HISTORY_BYTES + 1));
+        changed(&mut app, |rows| rows[1].1[3] = "1".into());
+        assert!(!app.workflow.georef_history.dropped, "nothing was let go");
+        assert_eq!(app.workflow.georef_history.undo.len(), 2);
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef[1].1[3], "50.0", "the small edit is undone, the big value stays");
+        assert_eq!(app.workflow.georef[0].1[3].len(), GEOREF_HISTORY_BYTES + 1);
+        georef_step_back(&mut app, true);
+        assert_eq!(app.workflow.georef[1].1[3], "1", "and Redo brings it back");
+    }
+
+    /// #6411: the last cell of a row typed empty leaves the table with no system, and Undo brings the row back in its own.
+    #[test]
+    fn typing_a_table_empty_keeps_its_system_through_undo() {
+        let mut app = settled_app();
+        app.workflow.georef = vec![(true, ["5".into(), String::new(), String::new(), String::new()])];
+        app.workflow.georef_table_crs = Some(Crs::Epsg(32613));
+        georef_record(&mut app.workflow);
+        app.workflow.georef_typing = Some((0, 0));
+        changed(&mut app, |rows| rows[0].1[0] = String::new());
+        app.workflow.georef_table_crs = None;
+        app.workflow.georef_typing = None;
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, false);
+        assert_eq!((app.workflow.georef[0].1[0].as_str(), app.workflow.georef_table_crs), ("5", Some(Crs::Epsg(32613))));
+    }
+
+    /// #6411: a cell edit that starts with Tab, in the frame the first cell's edit closes, ends Redo as any change does.
+    #[test]
+    fn a_cell_edit_started_with_tab_ends_redo() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| drop(rows.pop()));
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef_history.redo.len(), 1);
+        app.workflow.georef_typing = Some((0, 0));
+        changed(&mut app, |rows| rows[0].1[0] = "9".into());
+        app.workflow.georef_typing = Some((0, 1));
+        changed(&mut app, |rows| rows[0].1[1] = "8".into());
+        assert!(app.workflow.georef_history.redo.is_empty(), "the future of the table before the typing is gone");
+    }
+
+    /// #6411: a transformation chosen after a load stays through Undo and through Redo of it.
+    #[test]
+    fn a_transformation_chosen_after_a_load_stays_through_undo_and_redo() {
+        let mut app = settled_app();
+        let rows = app.workflow.georef.clone();
+        app.workflow.transform = "Similarity".into();
+        georef_record(&mut app.workflow);
+        georef_crs_apply(&mut app, CrsChange { to: Crs::LonLat, follow: false, then_transform: Some("Affine".into()) }, Some(rows));
+        georef_record(&mut app.workflow);
+        app.workflow.transform = "Projective".into();
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.transform, "Projective", "Undo of the load leaves the choice made since");
+        app.workflow.transform = "Similarity".into();
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, true);
+        assert_eq!(app.workflow.transform, "Similarity", "and so does Redo");
+    }
+
+    /// #6411: points of a projected system aren't brought back under Shift and scale only, which takes degrees.
+    #[test]
+    fn projected_points_are_not_brought_back_under_shift_and_scale() {
+        let mut app = settled_app();
+        app.workflow.transform = "Affine".into();
+        app.workflow.georef_table_crs = Some(Crs::Epsg(3857));
+        georef_record(&mut app.workflow);
+        let rows = app.workflow.georef.clone();
+        georef_crs_apply(&mut app, CrsChange { to: Crs::LonLat, follow: false, then_transform: None }, Some(rows));
+        georef_record(&mut app.workflow);
+        assert_eq!(app.workflow.georef_history.undo.len(), 1, "Convert Points is a step");
+        app.workflow.transform = "Shift and scale only".into();
+        georef_record(&mut app.workflow);
+        let before = app.workflow.georef.clone();
+        georef_step_back(&mut app, false);
+        assert!(app.workflow.error.is_some(), "it says why");
+        assert_eq!((app.workflow.georef.clone(), app.workflow.georef_table_crs), (before, Some(Crs::LonLat)), "and nothing moved");
+    }
+
+    /// #6411: Undo of a load brings back the system the user had chosen for points to come, not the file's.
+    #[test]
+    fn undo_of_a_load_brings_back_the_points_system_choice() {
+        let mut app = settled_app();
+        app.workflow.georef.clear();
+        georef_claim(&mut app);
+        georef_record(&mut app.workflow);
+        assert_eq!(app.workflow.georef_crs_pref, None);
+        let rows = vec![(true, ["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string()])];
+        app.workflow.georef_crs_pref = Some(Crs::Epsg(32613));
+        georef_crs_apply(&mut app, CrsChange { to: Crs::Epsg(32613), follow: false, then_transform: None }, Some(rows));
+        georef_claim(&mut app);
+        georef_crs_settle(&mut app);
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef_crs_pref, None, "the selector reads as before the load");
+    }
+
+    /// #6411: past the byte limit the step that holds the big row goes, not the ones before it that hold none of it.
+    #[test]
+    fn the_step_that_holds_the_big_row_goes_not_the_ones_that_do_not() {
+        let mut app = settled_app();
+        for n in 0..5 {
+            changed(&mut app, |rows| rows[0].1[2] = format!("v{n}"));
+        }
+        changed(&mut app, |rows| rows[1].1[3] = "9".repeat(GEOREF_HISTORY_BYTES + 1));
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef_history.undo.len(), 5, "the five small steps stay");
+        assert!(app.workflow.georef_history.redo.is_empty(), "the one that held the big row went");
+        assert!(app.workflow.georef_history.dropped);
+    }
+
+    /// #6411: a change ends Redo before the byte limit counts the steps, so Redo's bytes don't push out Undo steps.
+    #[test]
+    fn a_change_ends_redo_before_the_byte_limit_counts() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| rows[0].1[3] = "a".repeat(2 << 20));
+        changed(&mut app, |rows| rows[1].1[3] = "b".repeat(13 << 19));
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef_history.redo.len(), 1);
+        changed(&mut app, |rows| rows[0].1[3] = "1".into());
+        assert_eq!(app.workflow.georef_history.undo.len(), 2, "no Undo step was let go for a future that is gone");
+        assert!(!app.workflow.georef_history.dropped);
     }
 
     /// #6411: Undo takes the mark a hand still holds out of it: the row it named is another point now.
@@ -7748,16 +7953,16 @@ mod tests {
     #[test]
     fn a_load_takes_the_transformation_back_and_a_change_of_it_alone_is_no_step() {
         let mut app = settled_app();
-        app.workflow.transform = "shift".into();
+        app.workflow.transform = "Similarity".into();
         georef_record(&mut app.workflow);
         assert!(app.workflow.georef_history.undo.is_empty(), "no step for the transformation alone");
-        app.workflow.transform = "affine".into();
+        app.workflow.transform = "Affine".into();
         changed(&mut app, |rows| rows.truncate(2));
         georef_step_back(&mut app, false);
-        assert_eq!(app.workflow.transform, "shift", "the transformation as it was just before the load");
+        assert_eq!(app.workflow.transform, "Similarity", "the transformation as it was just before the load");
         assert_eq!(app.workflow.georef.len(), 4);
         georef_step_back(&mut app, true);
-        assert_eq!((app.workflow.transform.as_str(), app.workflow.georef.len()), ("affine", 2));
+        assert_eq!((app.workflow.transform.as_str(), app.workflow.georef.len()), ("Affine", 2));
     }
 
     /// #6411: the history is bounded, its oldest step goes first, and a new change ends Redo.
