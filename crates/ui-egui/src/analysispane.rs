@@ -2100,134 +2100,125 @@ fn georef_table(
     emphasis: &[usize],
 ) -> (Option<usize>, Option<usize>, Option<usize>) {
     let (mut remove, mut edit, mut hovered) = (None, None, None);
-    if rows.is_empty() {
-        ui.label(egui::RichText::new(tl!("No control points yet.")).small().weak());
-    } else {
-        // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
-        // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
-        let height = ui.spacing().interact_size.y;
-        // The box, the residual and the buttons keep their room at any width of the dock, and the four
-        // cells share what is left (#6333): the coordinates, with more digits, take most of it.
-        const MARGIN: i8 = 1;
-        const USE: f32 = 34.0;
-        const RESIDUAL: f32 = 44.0;
-        let buttons = 2.0 * ROW_ICON + ROW_ICON_GAP;
-        let fixed = USE + buttons + if residuals.is_some() { RESIDUAL } else { 0.0 };
-        let columns = if residuals.is_some() { 7.0 } else { 6.0 };
-        // Room is left under the table (and for its header row) for the note of the residuals' units, drawn after it.
-        let max_height = (ui.available_height()
-            - ui.text_style_height(&egui::TextStyle::Small)
-            - ui.spacing().item_spacing.y * 2.0
-            - ui.spacing().interact_size.y)
-            .max(60.0);
-        // A floating scroll bar would lie over the last button, and take its click.
-        let scroll = &ui.spacing().scroll;
-        let bar = if height * rows.len() as f32 > max_height {
-            scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin
-        } else {
-            0.0
-        };
-        let margins = columns * 2.0 * f32::from(MARGIN) + bar.max(scroll.allocated_width());
-        let room = (ui.available_width() - margins - fixed).max(0.0);
-        let pixel = (room * 0.22).min(42.0);
-        let coordinate = (room / 2.0 - pixel).min(110.0);
-        let widths = [pixel, pixel, coordinate, coordinate];
-        let mut table = egui_extras::TableBuilder::new(ui)
-            .id_salt("wf_gcps")
-            .striped(true)
-            .vscroll(true)
-            .max_scroll_height(max_height)
-            // As wide as the dock, so the scroll bar is in the room left for it beside the columns.
-            .auto_shrink([false, true])
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .cell_margin(egui::Margin::symmetric(MARGIN, 0))
-            .column(egui_extras::Column::exact(USE));
-        for w in widths {
-            table = table.column(egui_extras::Column::exact(w));
-        }
-        if residuals.is_some() {
-            table = table.column(egui_extras::Column::exact(RESIDUAL));
-        }
-        // The heading of each coordinate is the name of the cells under it, for a screen reader.
-        let mut head_ids = Vec::new();
-        table
-            .column(egui_extras::Column::exact(buttons))
-            .header(height, |mut header| {
-                header.col(|_| {});
-                for h in heads {
-                    header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.as_str()).small().weak()).id));
-                }
-                if residuals.is_some() {
-                    header.col(|ui| {
-                        ui.label(egui::RichText::new(tl!("Residual")).small().weak()).on_hover_text(tl!("Residual in the file's pixels"));
+    // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
+    // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
+    let height = ui.spacing().interact_size.y;
+    // The box, the residual and the buttons keep their room at any width of the dock, and the four
+    // cells share what is left (#6333): the coordinates, with more digits, take most of it.
+    const MARGIN: i8 = 1;
+    const USE: f32 = 34.0;
+    const RESIDUAL: f32 = 44.0;
+    let buttons = 2.0 * ROW_ICON + ROW_ICON_GAP;
+    let fixed = USE + buttons + if residuals.is_some() { RESIDUAL } else { 0.0 };
+    let columns = if residuals.is_some() { 7.0 } else { 6.0 };
+    // Room is left under the table (and for its header row) for the note of the residuals' units, drawn after it.
+    let max_height = (ui.available_height()
+        - ui.text_style_height(&egui::TextStyle::Small)
+        - ui.spacing().item_spacing.y * 2.0
+        - ui.spacing().interact_size.y)
+        .max(60.0);
+    // A floating scroll bar would lie over the last button, and take its click.
+    let scroll = &ui.spacing().scroll;
+    let bar =
+        if height * rows.len() as f32 > max_height { scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin } else { 0.0 };
+    let margins = columns * 2.0 * f32::from(MARGIN) + bar.max(scroll.allocated_width());
+    let room = (ui.available_width() - margins - fixed).max(0.0);
+    let pixel = (room * 0.22).min(42.0);
+    let coordinate = (room / 2.0 - pixel).min(110.0);
+    let widths = [pixel, pixel, coordinate, coordinate];
+    let mut table = egui_extras::TableBuilder::new(ui)
+        .id_salt("wf_gcps")
+        .striped(true)
+        .vscroll(true)
+        .max_scroll_height(max_height)
+        // As wide as the dock, so the scroll bar is in the room left for it beside the columns.
+        .auto_shrink([false, true])
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .cell_margin(egui::Margin::symmetric(MARGIN, 0))
+        .column(egui_extras::Column::exact(USE));
+    for w in widths {
+        table = table.column(egui_extras::Column::exact(w));
+    }
+    if residuals.is_some() {
+        table = table.column(egui_extras::Column::exact(RESIDUAL));
+    }
+    // The heading of each coordinate is the name of the cells under it, for a screen reader.
+    let mut head_ids = Vec::new();
+    table
+        .column(egui_extras::Column::exact(buttons))
+        .header(height, |mut header| {
+            header.col(|_| {});
+            for h in heads {
+                header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.as_str()).small().weak()).id));
+            }
+            if residuals.is_some() {
+                header.col(|ui| {
+                    ui.label(egui::RichText::new(tl!("Residual")).small().weak()).on_hover_text(tl!("Residual in the file's pixels"));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(height, rows.len(), |mut row| {
+                let i = row.index();
+                let Some((on, cells)) = rows.get_mut(i) else { return };
+                // The row of a hovered or selected mark shows as selected: its marks have their ring (#5794).
+                row.set_selected(emphasis.contains(&i));
+                row.col(|ui| {
+                    // The point's number is beside its box, as the errors name it ("Point 3: ...").
+                    let n = (i + 1).to_string();
+                    let used = ui.checkbox(on, &n);
+                    let name = crate::i18n::fmt("Use point {n}", &[("n", &n)]);
+                    used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
+                    used.on_hover_text(name);
+                });
+                // The column and row are short, narrow; the coordinates take the room.
+                for (cell, head) in cells.iter_mut().zip(&head_ids) {
+                    row.col(|ui| {
+                        let edit = ui.add_sized(
+                            [ui.available_width(), height],
+                            egui::TextEdit::singleline(cell).margin(egui::Margin::symmetric(2, 2)),
+                        );
+                        edit.labelled_by(*head);
                     });
                 }
-            })
-            .body(|body| {
-                body.rows(height, rows.len(), |mut row| {
-                    let i = row.index();
-                    let Some((on, cells)) = rows.get_mut(i) else { return };
-                    // The row of a hovered or selected mark shows as selected: its marks have their ring (#5794).
-                    row.set_selected(emphasis.contains(&i));
+                if let Some(res) = residuals {
                     row.col(|ui| {
-                        // The point's number is beside its box, as the errors name it ("Point 3: ...").
-                        let n = (i + 1).to_string();
-                        let used = ui.checkbox(on, &n);
-                        let name = crate::i18n::fmt("Use point {n}", &[("n", &n)]);
-                        used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
-                        used.on_hover_text(name);
-                    });
-                    // The column and row are short, narrow; the coordinates take the room.
-                    for (cell, head) in cells.iter_mut().zip(&head_ids) {
-                        row.col(|ui| {
-                            let edit = ui.add_sized(
-                                [ui.available_width(), height],
-                                egui::TextEdit::singleline(cell).margin(egui::Margin::symmetric(2, 2)),
-                            );
-                            edit.labelled_by(*head);
-                        });
-                    }
-                    if let Some(res) = residuals {
-                        row.col(|ui| {
-                            // In pixels, the length of the (x, y) offset: blank for a point left out of the fit, a
-                            // dash for one in use that the fit can't place.
-                            if !*on {
-                                return;
-                            }
-                            let offset = res
-                                .get(i)
-                                .and_then(|r| r["pixels"].as_array())
-                                .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
-                            if let Some((x, y)) = offset {
-                                let px = x.hypot(y);
-                                let decimals = if px < 100.0 { 2 } else { 0 };
-                                ui.label(egui::RichText::new(format!("{px:.decimals$}")).small());
-                            } else {
-                                ui.label(egui::RichText::new("–").small()).on_hover_text(tl!("No residual: the fit can't map this point"));
-                            }
-                        });
-                    }
-                    row.col(|ui| {
-                        let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
-                        ui.spacing_mut().item_spacing.x = ROW_ICON_GAP;
-                        let button = row_icon(ui, "edit", editing == Some(i));
-                        button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, editing == Some(i), name.clone()));
-                        if button.on_hover_text(tl!("Click its image point, then its place on the map, to give it again")).clicked() {
-                            edit = Some(i);
+                        // In pixels, the length of the (x, y) offset: blank for a point left out of the fit, a
+                        // dash for one in use that the fit can't place.
+                        if !*on {
+                            return;
                         }
-                        let button = row_icon(ui, "close", false);
-                        let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
-                        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
-                        if button.on_hover_text(name).clicked() {
-                            remove = Some(i);
+                        let offset =
+                            res.get(i).and_then(|r| r["pixels"].as_array()).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+                        if let Some((x, y)) = offset {
+                            let px = x.hypot(y);
+                            let decimals = if px < 100.0 { 2 } else { 0 };
+                            ui.label(egui::RichText::new(format!("{px:.decimals$}")).small());
+                        } else {
+                            ui.label(egui::RichText::new("–").small()).on_hover_text(tl!("No residual: the fit can't map this point"));
                         }
                     });
-                    if row.response().contains_pointer() {
-                        hovered = Some(i);
+                }
+                row.col(|ui| {
+                    let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
+                    ui.spacing_mut().item_spacing.x = ROW_ICON_GAP;
+                    let button = row_icon(ui, "edit", editing == Some(i));
+                    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, editing == Some(i), name.clone()));
+                    if button.on_hover_text(tl!("Click its image point, then its place on the map, to give it again")).clicked() {
+                        edit = Some(i);
+                    }
+                    let button = row_icon(ui, "close", false);
+                    let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
+                    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+                    if button.on_hover_text(name).clicked() {
+                        remove = Some(i);
                     }
                 });
+                if row.response().contains_pointer() {
+                    hovered = Some(i);
+                }
             });
-    }
+        });
     let remove = remove.filter(|i| *i < rows.len());
     if let Some(i) = remove {
         rows.remove(i);

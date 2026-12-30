@@ -1165,9 +1165,11 @@ const WAIT_FRAMES: u8 = 8;
 /// scrolled into view no widget has the keyboard, so it would be lost, or taken as shortcuts.
 /// Called before the shortcuts, by the main window's or (`in_window`) the table's own.
 pub(crate) fn hold_typing(app: &mut RustGisApp, ctx: &egui::Context, in_window: bool) {
-    // Only where the table is about to be drawn, and not once a press has moved the user on.
+    // Only where the table is about to be drawn, and not once a press has moved the user on
+    // or while the docked table is behind the control points (#6340).
     let here = in_window == (app.table.window.out && !ctx.embed_viewports());
-    if !here || app.chrome.is_some() || app.ui.backstage || !shown(app) || ctx.input(|i| i.pointer.any_pressed()) {
+    let hidden = !app.table.window.out && points_in_front(app);
+    if !here || hidden || app.chrome.is_some() || app.ui.backstage || !shown(app) || ctx.input(|i| i.pointer.any_pressed()) {
         return;
     }
     // The Tab arm needs no limit of its own: the next draw of the table takes the Tab.
@@ -1377,6 +1379,14 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     statistics_window(app, ui.ctx());
 }
 
+/// Opens a standalone table and brings it in front (of the dock's control points, or in its window).
+pub(crate) fn open_standalone(app: &mut RustGisApp, id: u32) {
+    app.session.table_standalone = Some(id);
+    app.session.table_layer = None;
+    app.table.window.forward = true;
+    app.table.dock_front = DockFront::Table;
+}
+
 /// Whether the control points are in front of the dock now: the table, if there is one docked, is behind them and takes no keys.
 pub(crate) fn points_in_front(app: &RustGisApp) -> bool {
     app.table.points_seen && (app.table.window.out || !shown(app) || app.table.dock_front == DockFront::Points)
@@ -1391,11 +1401,18 @@ fn show_with_points(app: &mut RustGisApp, ui: &mut Ui) {
         // The table is in front: no row of the points is under the pointer, so no mark keeps its emphasis.
         crate::analysispane::georef_dock_left(app);
     }
-    // The table's own upkeep runs only while it is drawn (or out in its window, as before).
+    // The table's own upkeep runs while it is drawn; closed-table cleanup runs whenever no table is shown.
     let parts = if docked_table && !front_points { begin(app, ui.ctx()) } else { None };
     let table_drawn = parts.is_some();
-    if app.table.window.out && !shown(app) {
+    if !shown(app) {
         let _ = begin(app, ui.ctx());
+    } else if docked_table && front_points {
+        // Convert Field to Dates stays visible (with progress and Cancel) even behind Control points.
+        dates::show(app, ui.ctx());
+        // A pending Tab from the docked table does not wait behind Control points or steal later keys.
+        if let Some(tab) = app.table.tab.take() {
+            notify_unwritten(app, &stranded_text(&tab.typed), Unwritten::NoNextCell);
+        }
     }
     let t = Tokens::get(ui.ctx());
     let pass = ui.ctx().cumulative_pass_nr();
@@ -6786,5 +6803,122 @@ mod tests {
         let d = &h.state().dialogs;
         assert_eq!((d.open, d.layer.as_str(), d.a.as_str()), (Some("calculateField"), "Cities", "Pop"));
         assert_eq!(d.field_layer.map(|(id, _)| id), Some(cities));
+    }
+
+    fn georef_dock_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                crate::analysispane::workflows(app, ui, &Tokens::light());
+                show(app, ui);
+            },
+            app,
+        )
+    }
+
+    fn app_with_georef_points() -> RustGisApp {
+        let mut app = RustGisApp::with_sample();
+        let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+        app.run("layer.addDataBytes", json!({"fileName": "grid.asc", "data": grid})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": "grid"})).unwrap();
+        app.workflow.georef.push((true, ["0".into(), "0".into(), "10".into(), "50".into()]));
+        app
+    }
+
+    /// Reopening the same standalone table from Contents/Catalog brings it in front of Control points.
+    #[test]
+    fn reopening_same_standalone_table_brings_it_in_front_of_control_points() {
+        let mut app = app_with_georef_points();
+        let added = app.run("layer.addDataText", json!({"fileName": "sites.csv", "text": "Name\nAlpha\n"})).unwrap();
+        let tid = added["id"].as_u64().unwrap() as u32;
+        open_standalone(&mut app, tid);
+        let mut h = georef_dock_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, DockFront::Points, "points arrive in front");
+        open_standalone(h.state_mut(), tid);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, DockFront::Table, "reopening the same standalone table brings it in front");
+    }
+
+    /// Closing a docked table while Control points is in front discards its cell draft and reports unwritten buffered text.
+    #[test]
+    fn closing_table_behind_control_points_discards_draft_and_notifies() {
+        let mut app = app_with_georef_points();
+        app.run("table.open", json!({"layer": "Cities"})).unwrap();
+        let view = showing(&app).unwrap();
+        let schema = app.session.map().layer_by_name("Cities").unwrap().dataset.fields.clone();
+        app.table.editing = Some(CellEdit {
+            view,
+            fid: 1,
+            col: 0,
+            schema,
+            table_instance: None,
+            text: "draft".into(),
+            was: "old".into(),
+            touched: true,
+            focus: false,
+            early: None,
+            typed: vec![egui::Event::Text("lost".into())],
+            waited: 0,
+            place: Some(0),
+        });
+        let mut h = georef_dock_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, DockFront::Points);
+        h.state_mut().run("table.close", Value::Null).unwrap();
+        h.run_steps(2);
+        assert!(h.state().table.editing.is_none(), "closing drops the draft even behind Control points");
+        assert!(h.state().session.notices.iter().any(|n| n.text.contains("lost")), "buffered unwritten text is reported");
+    }
+
+    /// Convert Field to Dates stays visible while Control points is in front of the dock.
+    #[test]
+    fn convert_dates_dialog_stays_visible_while_control_points_are_in_front() {
+        use rustgis_engine::data::{FieldType, GeometryType};
+        let mut app = app_with_georef_points();
+        let mut ds = Dataset::new("Events", GeometryType::Point, vec![Field::new("When", FieldType::Text)]);
+        ds.push(None, vec![V::Text("2026-01-15".into())]);
+        let lid = app.session.map_mut().add_dataset(ds.clone());
+        app.session.table_layer = Some(lid);
+        let view = showing(&app).unwrap();
+        app.table.opened = app.session.opened;
+        app.table.dates = Some(dates::Dialog::new(view, None, ds, 0, "date", json!({"layer": lid, "field": "When"})));
+        let mut h = georef_dock_harness(app);
+        h.run_steps(4);
+        assert_eq!(h.state().table.dock_front, DockFront::Points);
+        assert!(
+            h.query_by_label("Choose what the text means. Dates are never guessed.").is_some(),
+            "Convert Field to Dates remains drawn while Control points are in front"
+        );
+    }
+
+    /// A pending Tab in a docked table behind Control points is ended and does not steal keys via `hold_typing`.
+    #[test]
+    fn pending_tab_behind_control_points_does_not_capture_keys() {
+        let mut app = app_with_georef_points();
+        app.run("table.open", json!({"layer": "Cities"})).unwrap();
+        let view = showing(&app).unwrap();
+        let mut h = georef_dock_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, DockFront::Points);
+        h.state_mut().table.tab =
+            Some(Tab { view, table_instance: None, fid: 1, col: 0, back: false, typed: vec![egui::Event::Text("abc".into())] });
+        // While Control points are in front of a docked table, hold_typing leaves key events alone.
+        let ctx = h.ctx.clone();
+        ctx.input_mut(|i| i.events.push(egui::Event::Text("x".into())));
+        hold_typing(h.state_mut(), &ctx, false);
+        assert!(
+            h.ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(s) if s == "x"))),
+            "hold_typing must not steal keys while the docked table is behind Control points"
+        );
+        // Drawing the dock with Control points in front clears the pending Tab and reports its stranded text.
+        h.run_steps(2);
+        assert!(h.state().table.tab.is_none());
+        assert!(h.state().session.notices.iter().any(|n| n.text.contains("abc")));
     }
 }
