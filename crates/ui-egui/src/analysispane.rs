@@ -2182,7 +2182,7 @@ fn georef_worst(rows: &GeorefRows, residuals: &[Value]) -> Option<usize> {
 /// An error in pixels as the table writes it.
 fn georef_px(v: f64, signed: bool) -> String {
     let decimals: usize = if v.abs() < 100.0 { 2 } else { 0 };
-    // What rounds to nothing has no sign: "-0.00" would read as a fit off to the other side.
+    // What rounds to nothing is written as +0: "-0.00" would read as a fit off to the other side.
     let v = if (v * 10f64.powi(decimals as i32)).round() == 0.0 { 0.0 } else { v };
     if signed { format!("{v:+.decimals$}") } else { format!("{v:.decimals$}") }
 }
@@ -6960,9 +6960,9 @@ mod tests {
         );
     }
 
-    /// #6381: an offset is written with its sign, and none for what rounds to nothing.
+    /// #6381: an offset is written with its sign, and what rounds to nothing as +0, never -0.
     #[test]
-    fn an_offset_that_rounds_to_nothing_has_no_sign() {
+    fn an_offset_that_rounds_to_nothing_is_not_negative() {
         assert_eq!(georef_px(-0.004, true), "+0.00");
         assert_eq!(georef_px(0.004, true), "+0.00");
         assert_eq!(georef_px(-0.3, true), "-0.30");
