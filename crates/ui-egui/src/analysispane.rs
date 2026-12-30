@@ -157,11 +157,20 @@ struct GeorefHistory {
     redo: Vec<GeorefStep>,
     /// The cell being typed in and what it holds, while its edit is not yet a step: if something else changes the table
     /// before the cell lets go, the typing is a step of its own.
-    typed: Option<((usize, usize), String)>,
+    typed: Option<TypedCell>,
     /// A load or Convert Points made the change of system or transformation of this frame: a step even if no row changed.
     operation: bool,
     /// Older steps were let go for the step or byte limit.
     dropped: bool,
+}
+
+/// A cell being typed in, as of the last frame it was: what it held, and the system and layer of the table then, which the step of
+/// its edit has when something else changes the table before the cell lets go.
+struct TypedCell {
+    cell: (usize, usize),
+    text: String,
+    crs: Option<Crs>,
+    owner: Option<(u64, u64)>,
 }
 
 impl GeorefHistory {
@@ -244,10 +253,11 @@ fn georef_record(w: &mut Workflow) {
     } else if let Some(cell) = typing {
         // Typing in a cell is one step, taken when the cell lets go.
         let h = &mut w.georef_history;
-        if let Some(text) =
-            w.georef.get(cell.0).and_then(|r| r.1.get(cell.1)).filter(|t| h.typed.as_ref().is_none_or(|(c, held)| *c != cell || held != *t))
-        {
-            h.typed = Some((cell, text.clone()));
+        let (crs, owner) = (w.georef_table_crs, w.georef_owner);
+        let text = w.georef.get(cell.0).and_then(|r| r.1.get(cell.1));
+        let kept = |k: &TypedCell| k.cell == cell && Some(&k.text) == text && (k.crs, k.owner) == (crs, owner);
+        if let Some(text) = text.filter(|_| !h.typed.as_ref().is_some_and(kept)) {
+            h.typed = Some(TypedCell { cell, text: text.clone(), crs, owner });
         }
         h.base = Some(base);
     } else {
@@ -258,9 +268,10 @@ fn georef_record(w: &mut Workflow) {
         // The cell was typed in, and something else changed the table before it let go: the typing is a step of its own.
         let mut before = base;
         let mut held = None;
-        if let Some((cell, text)) = h.typed.take().filter(|(cell, _)| one != Some(*cell))
-            && let Some(typed) = before.with_cell(cell, &text)
+        if let Some(edit) = h.typed.take().filter(|k| one != Some(k.cell))
+            && let Some(mut typed) = before.with_cell(edit.cell, &edit.text)
         {
+            (typed.crs, typed.owner) = (edit.crs, edit.owner);
             h.push(false, std::mem::replace(&mut before, typed));
             // The keyboard moved to another cell in this very frame and typed there: that cell's edit is the one going on, and
             // the table with the first cell's edit is its baseline, so the whole edit of the cell is one step.
@@ -273,7 +284,8 @@ fn georef_record(w: &mut Workflow) {
             *h = GeorefHistory::default();
             h.base = Some(now);
         } else if let Some(cell) = held {
-            h.typed = w.georef.get(cell.0).and_then(|r| r.1.get(cell.1)).map(|text| (cell, text.clone()));
+            let (crs, owner) = (w.georef_table_crs, w.georef_owner);
+            h.typed = w.georef.get(cell.0).and_then(|r| r.1.get(cell.1)).map(|text| TypedCell { cell, text: text.clone(), crs, owner });
             h.base = Some(before);
         } else {
             before.transform_moved = before.transform != now.transform;
@@ -7522,6 +7534,27 @@ mod tests {
         assert_eq!(app.workflow.georef[1].1[2], "11.5", "what was typed stays");
         georef_step_back(&mut app, false);
         assert_eq!(app.workflow.georef, before);
+    }
+
+    /// #6411: the first edit of a blank table, then Add Row at once: the edit's step has the system the text was typed in.
+    #[test]
+    fn the_first_edit_of_a_blank_table_then_add_row_keeps_its_system() {
+        let mut app = settled_app();
+        app.workflow.georef = vec![(true, Default::default())];
+        app.workflow.georef_table_crs = None;
+        app.workflow.georef_history = GeorefHistory::default();
+        georef_claim(&mut app);
+        georef_crs_settle(&mut app);
+        georef_record(&mut app.workflow);
+        app.workflow.georef_typing = Some((0, 2));
+        changed(&mut app, |rows| rows[0].1[2] = "10".into());
+        let typed_in = app.workflow.georef_table_crs;
+        assert!(typed_in.is_some(), "typing a number gives the table its system");
+        changed(&mut app, |rows| rows.push((true, Default::default())));
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef.len(), 1);
+        assert_eq!(app.workflow.georef[0].1[2], "10");
+        assert_eq!(app.workflow.georef_table_crs, typed_in, "the text is read in the system it was typed in");
     }
 
     /// #6411: a cell that held the keyboard and was not changed is no step.
