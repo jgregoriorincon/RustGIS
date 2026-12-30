@@ -2335,7 +2335,7 @@ fn georef_table(
                     let res = residuals.get(i).unwrap_or(&Value::Null);
                     let offset = georef_offset(res);
                     // A dash for a point in use that the fit can't place; nothing for one left out of the fit.
-                    let dash = |ui: &mut Ui, hint: String| {
+                    let dash = |ui: &mut Ui, hint: &str| {
                         ui.label(egui::RichText::new("–").small()).on_hover_text(hint);
                     };
                     let alarm = worst == Some(i);
@@ -2362,7 +2362,7 @@ fn georef_table(
                                     shown.on_hover_text(tl!("The point furthest off"));
                                 }
                             }
-                            None => dash(ui, tl!("No residual: the fit can't map this point").to_string()),
+                            None => dash(ui, tl!("No residual: the fit can't map this point")),
                         }
                     });
                     if e.bar {
@@ -2388,7 +2388,7 @@ fn georef_table(
                             // fit without it isn't known has one.
                             match (georef_without(res), offset) {
                                 (Some(px), Some(_)) => drop(ui.label(egui::RichText::new(georef_px(px, false)).small())),
-                                (None, Some(_)) => dash(ui, tl!("Not known: the fit without this point isn't made here").to_string()),
+                                (None, Some(_)) => dash(ui, tl!("Not known: the fit without this point isn't made here")),
                                 (_, None) => {}
                             }
                         });
