@@ -2167,13 +2167,16 @@ fn georef_without(res: &Value) -> Option<f64> {
     res["leaveOneOut"]["pixels"].as_f64().filter(|v| v.is_finite())
 }
 
-/// The point of the fit that is furthest off among those in use: the first of equals, none when no point is off at all (a fit that
-/// is exact has no worst point).
+/// What the table writes as nothing: under half of its last decimal (two decimals, under 100 pixels).
+const SHOWN_AS_NOTHING: f64 = 0.005;
+
+/// The point of the fit that is furthest off among those in use: the first of equals, none when no point is off by what the table
+/// shows (a fit that is exact has no worst point, and neither has one whose points all read 0.00).
 fn georef_worst(rows: &GeorefRows, residuals: &[Value]) -> Option<usize> {
     let mut worst: Option<(usize, f64)> = None;
     for (i, (on, _)) in rows.iter().enumerate() {
         let Some(e) = on.then(|| residuals.get(i).and_then(georef_error)).flatten() else { continue };
-        if e > 1e-9 && worst.is_none_or(|(_, w)| e > w) {
+        if e >= SHOWN_AS_NOTHING && worst.is_none_or(|(_, w)| e > w) {
             worst = Some((i, e));
         }
     }
@@ -6993,6 +6996,10 @@ mod tests {
         assert_eq!(georef_worst(&rows([true, false, true, true]), &fit), Some(2), "a point left out is not the worst");
         let exact = vec![off_by(0.0, 0.0, Value::Null); 4];
         assert_eq!(georef_worst(&rows([true; 4]), &exact), None, "an exact fit has no worst point");
+        let reads_zero = vec![off_by(0.003, 0.0, Value::Null), off_by(0.0, 0.004, Value::Null), Value::Null, Value::Null];
+        assert_eq!(georef_worst(&rows([true; 4]), &reads_zero), None, "points that read 0.00 are not flagged");
+        let one_shows = vec![off_by(0.003, 0.0, Value::Null), off_by(0.0, 0.006, Value::Null), Value::Null, Value::Null];
+        assert_eq!(georef_worst(&rows([true; 4]), &one_shows), Some(1), "a point that reads 0.01 is");
         assert_eq!(georef_worst(&rows([true; 4]), &[]), None);
         assert_eq!(georef_error(&json!({"pixels": [null, 1.0]})), None, "a missing number is no offset");
         assert_eq!(georef_error(&json!({"pixels": [1.5e308, 1.5e308]})), None, "a length that overflows is no length");
