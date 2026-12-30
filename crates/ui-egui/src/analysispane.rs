@@ -2158,7 +2158,8 @@ fn georef_offset(res: &Value) -> Option<(f64, f64)> {
 
 /// The length of a point's offset in pixels.
 fn georef_error(res: &Value) -> Option<f64> {
-    georef_offset(res).map(|(x, y)| x.hypot(y))
+    // Two numbers that are finite can still have a length that isn't (1.5e308 and 1.5e308): that is no length to draw a bar of.
+    georef_offset(res).map(|(x, y)| x.hypot(y)).filter(|px| px.is_finite())
 }
 
 /// The error in pixels at this point of the fit made without it, if there is one.
@@ -2337,13 +2338,10 @@ fn georef_table(
                     let alarm = worst == Some(i);
                     let tint = |ui: &Ui| if alarm { ui.visuals().warn_fg_color } else { ui.visuals().text_color() };
                     if e.offsets {
-                        for axis in 0..2 {
+                        for along in [offset.map(|o| o.0), offset.map(|o| o.1)] {
                             row.col(|ui| {
-                                if !on {
-                                    return;
-                                }
-                                if let Some((x, y)) = offset {
-                                    ui.label(egui::RichText::new(georef_px([x, y][axis], true)).small());
+                                if let Some(v) = along.filter(|_| on) {
+                                    ui.label(egui::RichText::new(georef_px(v, true)).small());
                                 }
                             });
                         }
@@ -6997,6 +6995,7 @@ mod tests {
         assert_eq!(georef_worst(&rows([true; 4]), &exact), None, "an exact fit has no worst point");
         assert_eq!(georef_worst(&rows([true; 4]), &[]), None);
         assert_eq!(georef_error(&json!({"pixels": [null, 1.0]})), None, "a missing number is no offset");
+        assert_eq!(georef_error(&json!({"pixels": [1.5e308, 1.5e308]})), None, "a length that overflows is no length");
     }
 
     /// #6381: a click on a mark while the table is away doesn't scroll it when it comes back.
