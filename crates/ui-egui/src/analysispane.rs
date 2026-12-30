@@ -2059,6 +2059,10 @@ pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
         let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
         ui.label(egui::RichText::new(note).small().weak());
     }
+    if removed.is_some() || edit.is_some() {
+        // The section was drawn before this change: one more frame shows the updated edit, pick and Hide Table state there.
+        ui.ctx().request_repaint();
+    }
     georef_edit_after_removal(&mut app.workflow, removed);
     georef_selected_after_removal(&mut app.workflow, removed);
     if let Some(row) = edit {

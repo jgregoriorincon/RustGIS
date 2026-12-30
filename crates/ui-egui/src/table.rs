@@ -1413,6 +1413,8 @@ fn show_with_points(app: &mut RustGisApp, ui: &mut Ui) {
         if let Some(tab) = app.table.tab.take() {
             notify_unwritten(app, &stranded_text(&tab.typed), Unwritten::NoNextCell);
         }
+        // Keys queued for the table before Control points came in front are dropped, not run when it returns.
+        app.table.keys.clear();
     }
     let t = Tokens::get(ui.ctx());
     let pass = ui.ctx().cumulative_pass_nr();
@@ -6916,9 +6918,11 @@ mod tests {
             h.ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(s) if s == "x"))),
             "hold_typing must not steal keys while the docked table is behind Control points"
         );
-        // Drawing the dock with Control points in front clears the pending Tab and reports its stranded text.
+        // Drawing the dock with Control points in front clears the pending Tab, queued table keys, and reports stranded text.
+        h.state_mut().table.keys.push(egui::Key::ArrowDown);
         h.run_steps(2);
         assert!(h.state().table.tab.is_none());
+        assert!(h.state().table.keys.is_empty(), "queued table keys are dropped while Control points are in front");
         assert!(h.state().session.notices.iter().any(|n| n.text.contains("abc")));
     }
 }
