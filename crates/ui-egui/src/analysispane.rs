@@ -202,22 +202,41 @@ impl GeorefHistory {
     /// the rows a step shares with it are the table's, not the history's. Only the farthest step of a stack can go (a middle
     /// one would make Undo or Redo jump over a change), the one that frees more when only one of them holds the big rows.
     fn fit(&mut self) {
-        while self.bytes() > GEOREF_HISTORY_BYTES {
-            let mut owners = std::collections::HashMap::new();
-            let rows = self.base.iter().chain(&self.undo).chain(&self.redo).flat_map(|s| &s.rows);
-            for row in rows {
-                *owners.entry(std::sync::Arc::as_ptr(row)).or_insert(0usize) += 1;
-            }
-            let alone = |s: Option<&GeorefStep>| -> usize {
-                s.map_or(0, |s| s.rows.iter().filter(|r| owners.get(&std::sync::Arc::as_ptr(r)) == Some(&1)).map(row_bytes).sum())
-            };
-            let from_redo = self.undo.is_empty() || alone(self.redo.first()) > alone(self.undo.first());
+        let mut bytes = self.bytes();
+        if bytes <= GEOREF_HISTORY_BYTES {
+            return;
+        }
+        // Counted once for the whole pass: how many steps hold each row, and which rows are the table's.
+        let table: std::collections::HashSet<_> = self.base.iter().flat_map(|s| &s.rows).map(std::sync::Arc::as_ptr).collect();
+        let mut owners = std::collections::HashMap::new();
+        for row in self.undo.iter().chain(&self.redo).flat_map(|s| &s.rows) {
+            *owners.entry(std::sync::Arc::as_ptr(row)).or_insert(0usize) += 1;
+        }
+        let alone = |step: Option<&GeorefStep>, owners: &std::collections::HashMap<_, usize>| -> usize {
+            let rows = step.map_or(&[][..], |s| &s.rows[..]);
+            rows.iter()
+                .filter(|r| owners.get(&std::sync::Arc::as_ptr(r)) == Some(&1) && !table.contains(&std::sync::Arc::as_ptr(r)))
+                .map(row_bytes)
+                .sum()
+        };
+        while bytes > GEOREF_HISTORY_BYTES {
+            let from_redo = self.undo.is_empty() || alone(self.redo.first(), &owners) > alone(self.undo.first(), &owners);
             let steps = if from_redo { &mut self.redo } else { &mut self.undo };
             if steps.is_empty() {
                 break;
             }
-            steps.remove(0);
+            let step = steps.remove(0);
             self.dropped = true;
+            bytes = bytes.saturating_sub(step.rows.capacity() * size_of::<SharedRow>() + step.transform.capacity());
+            for row in &step.rows {
+                let ptr = std::sync::Arc::as_ptr(row);
+                if let Some(n) = owners.get_mut(&ptr) {
+                    *n -= 1;
+                    if *n == 0 && !table.contains(&ptr) {
+                        bytes = bytes.saturating_sub(row_bytes(row));
+                    }
+                }
+            }
         }
     }
 }
@@ -228,6 +247,8 @@ impl GeorefHistory {
 /// A system chosen over points typed (Keep Numbers) ends the history: the steps' numbers were read in the other one.
 fn georef_record(w: &mut Workflow) {
     let Some(mut base) = w.georef_history.base.take() else {
+        // The table as it is now is the baseline: a load of this frame is already in it, so it is no step.
+        w.georef_history.operation = false;
         w.georef_history.base = Some(GeorefStep::of(w, &[]));
         return;
     };
@@ -7844,6 +7865,24 @@ mod tests {
         assert!(app.workflow.georef_history.dropped);
     }
 
+    /// #6411: a step that holds only rows the table holds frees nothing, so the byte limit lets go of the step that holds the
+    /// big rows of its own, whichever stack it is in.
+    #[test]
+    fn the_byte_limit_does_not_count_the_tables_rows_as_a_steps_own() {
+        let mut app = settled_app();
+        let w = &mut app.workflow;
+        let small = w.georef[0].1[3].clone();
+        w.georef[0].1[3] = "a".repeat(10 << 20);
+        let table = GeorefStep::of(w, &[]);
+        w.georef[0].1[3] = small;
+        w.georef[1].1[3] = "b".repeat(9 << 20);
+        let own = GeorefStep::of(w, &[]);
+        let mut h = GeorefHistory { base: Some(table.clone()), undo: vec![table], redo: vec![own], ..GeorefHistory::default() };
+        h.fit();
+        assert_eq!((h.undo.len(), h.redo.len()), (1, 0), "only the step that held rows of its own went");
+        assert!(h.dropped);
+    }
+
     /// #6411: a change ends Redo before the byte limit counts the steps, so Redo's bytes don't push out Undo steps.
     #[test]
     fn a_change_ends_redo_before_the_byte_limit_counts() {
@@ -7906,6 +7945,20 @@ mod tests {
         app.workflow.georef_owner = None;
         georef_set_owner(&mut app.workflow, b);
         assert!(app.workflow.georef_history.undo.is_empty() && app.workflow.georef_history.redo.is_empty());
+    }
+
+    /// #6411: a load that finds no baseline (the history just ended) is in the baseline, and leaves no flag for a later choice of
+    /// the transformation alone to be taken for a load.
+    #[test]
+    fn a_load_with_no_baseline_leaves_no_flag_for_a_later_transformation_choice() {
+        let mut app = settled_app();
+        app.workflow.georef_history = GeorefHistory::default();
+        let rows = app.workflow.georef.clone();
+        georef_crs_apply(&mut app, CrsChange { to: Crs::LonLat, follow: false, then_transform: Some("Affine".into()) }, Some(rows));
+        georef_record(&mut app.workflow);
+        app.workflow.transform = "Projective".into();
+        georef_record(&mut app.workflow);
+        assert!(app.workflow.georef_history.undo.is_empty(), "a transformation chosen on its own is no step");
     }
 
     /// #6411: a table with no owner given back to the layer its steps were typed for keeps the history (the same raster again).
