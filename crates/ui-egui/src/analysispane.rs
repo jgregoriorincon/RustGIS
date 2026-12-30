@@ -317,6 +317,27 @@ fn georef_record(w: &mut Workflow) {
     }
 }
 
+/// Whether Undo and Redo of the control points table can act now: a change not yet taken counts for Undo, and takes Redo away
+/// (taking it ends Redo); a question that is up holds both back.
+fn georef_can_step(w: &Workflow) -> [bool; 2] {
+    let h = &w.georef_history;
+    let pending = h.base.as_ref().is_some_and(|b| !b.holds(&w.georef));
+    [!h.undo.is_empty() || pending, !h.redo.is_empty() && !pending].map(|has| has && !w.georef_asking())
+}
+
+/// `ui.georeference.undoPoints` and `ui.georeference.redoPoints`: the buttons' own mutation, for the surfaces that have no button
+/// (#6411). Refused, with the reason, while a question is up or when there is nothing to step.
+pub(crate) fn step_points(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
+    if app.workflow.georef_asking() {
+        return Err(tl!("Answer the question in the Georeference section first").to_string());
+    }
+    if !georef_can_step(&app.workflow)[usize::from(redo)] {
+        return Err(if redo { tl!("Nothing to redo in the points table") } else { tl!("Nothing to undo in the points table") }.to_string());
+    }
+    georef_step_back(app, redo);
+    Ok(())
+}
+
 /// Undo (`redo` false) or Redo of the control points table, one step (#6411). A step whose layer is gone isn't brought back: its
 /// points would have no scan to belong to.
 fn georef_step_back(app: &mut RustGisApp, redo: bool) {
@@ -4358,21 +4379,22 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     app.workflow.georef.push((true, Default::default()));
                 }
                 // The table's own history, not the project's: the tooltips say so, as Mod+Z is the project's (#6411).
-                let h = &app.workflow.georef_history;
-                let pending = h.base.as_ref().is_some_and(|b| !b.holds(&app.workflow.georef));
-                let asking = app.workflow.georef_asking();
-                let can = [!h.undo.is_empty() || pending, !h.redo.is_empty() && !pending].map(|has| has && !asking);
+                let can = georef_can_step(&app.workflow);
                 let undo = ui.add_enabled(can[0], egui::Button::new(tl!("Undo Points")));
                 let redo = ui.add_enabled(can[1], egui::Button::new(tl!("Redo Points")));
                 let kept = crate::i18n::fmt(
                     "Undo the last change of the points table. The last {steps} changes are kept, up to {mb} MB. The project's Undo (Mod+Z) is not changed by it",
                     &[("steps", &GEOREF_HISTORY_STEPS.to_string()), ("mb", &(GEOREF_HISTORY_BYTES >> 20).to_string())],
                 );
-                if undo.on_hover_text(kept).clicked() {
-                    georef_step_back(app, false);
+                if undo.on_hover_text(kept).clicked()
+                    && let Err(e) = app.run("ui.georeference.undoPoints", json!({}))
+                {
+                    app.session.notify(e, true);
                 }
-                if redo.on_hover_text(tl!("Bring back the last change of the points table that Undo Points took back")).clicked() {
-                    georef_step_back(app, true);
+                if redo.on_hover_text(tl!("Bring back the last change of the points table that Undo Points took back")).clicked()
+                    && let Err(e) = app.run("ui.georeference.redoPoints", json!({}))
+                {
+                    app.session.notify(e, true);
                 }
                 if app.workflow.georef_history.dropped {
                     ui.label(egui::RichText::new(tl!("Older changes of the points table are no longer kept")).small().weak());
@@ -7959,6 +7981,26 @@ mod tests {
         app.workflow.transform = "Projective".into();
         georef_record(&mut app.workflow);
         assert!(app.workflow.georef_history.undo.is_empty(), "a transformation chosen on its own is no step");
+    }
+
+    /// #6411: Undo Points and Redo Points are `ui.*` commands: the buttons run them, and a surface with no button can.
+    #[test]
+    fn undo_and_redo_of_the_points_are_ui_commands_with_the_buttons_guard() {
+        let mut app = settled_app();
+        let before = app.workflow.georef.clone();
+        assert!(app.run("ui.georeference.undoPoints", json!({})).is_err(), "nothing to undo yet");
+        changed(&mut app, |rows| drop(rows.remove(1)));
+        app.workflow.georef_replace = Some((1, 2));
+        let refused = app.run("ui.georeference.undoPoints", json!({})).unwrap_err();
+        assert!(refused.contains("question"), "a question is up, and it says so: {refused}");
+        assert_eq!(app.workflow.georef.len(), 3, "and nothing moved");
+        app.workflow.georef_replace = None;
+        app.run("ui.georeference.undoPoints", json!({})).unwrap();
+        assert_eq!(app.workflow.georef, before);
+        assert!(app.run("ui.georeference.undoPoints", json!({})).is_err());
+        app.run("ui.georeference.redoPoints", json!({})).unwrap();
+        assert_eq!(app.workflow.georef.len(), 3);
+        assert!(app.run("ui.georeference.redoPoints", json!({})).is_err(), "nothing more to redo");
     }
 
     /// #6411: a table with no owner given back to the layer its steps were typed for keeps the history (the same raster again).
