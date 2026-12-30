@@ -1844,8 +1844,13 @@ pub(crate) fn georef_click_mark(app: &mut RustGisApp, hit: Option<(usize, bool)>
 fn georef_set_owner(w: &mut Workflow, owner: Option<(u64, u64)>) {
     if w.georef_owner.is_some() && w.georef_owner != owner {
         w.georef_selected = None;
-        // Points moved to another layer end the history: Undo wouldn't bring them back to the layer they were typed for.
-        if owner.is_some() {
+    }
+    // Points given to another layer end the history, from no owner too (a table with blank rows left by its layer): Undo
+    // wouldn't bring them back to the layer they were typed for, and would switch the section back to it. The same layer of
+    // an emptied table keeps it, as its steps are that layer's.
+    if owner.is_some() && owner != w.georef_owner {
+        let h = &w.georef_history;
+        if h.undo.iter().chain(&h.redo).chain(h.base.as_ref()).any(|s| s.owner.is_some_and(|o| Some(o) != owner)) {
             georef_history_forget(w);
         }
     }
@@ -7855,6 +7860,17 @@ mod tests {
         georef_set_owner(&mut app.workflow, None);
         assert_eq!(app.workflow.georef_history.undo.len(), 1, "no owner is a table emptied, not moved");
         georef_set_owner(&mut app.workflow, a);
+        georef_set_owner(&mut app.workflow, b);
+        assert!(app.workflow.georef_history.undo.is_empty() && app.workflow.georef_history.redo.is_empty());
+    }
+
+    /// #6411: a table with no owner (blank rows after its layer left) given to another layer ends the history, as one with an owner.
+    #[test]
+    fn points_given_to_another_layer_from_no_owner_end_the_history() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| drop(rows.pop()));
+        let b = Some((7, 8));
+        app.workflow.georef_owner = None;
         georef_set_owner(&mut app.workflow, b);
         assert!(app.workflow.georef_history.undo.is_empty() && app.workflow.georef_history.redo.is_empty());
     }
