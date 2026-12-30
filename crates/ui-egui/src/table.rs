@@ -19,6 +19,14 @@ use crate::widgets::{small, small_for, small_for_clicked, small_local};
 use crate::{RustGisApp, icons};
 pub(crate) use cursor::take_keys;
 
+/// What the bottom dock shows in front while the control points have a tab beside the attribute table (#6340).
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DockFront {
+    #[default]
+    Table,
+    Points,
+}
+
 #[derive(Default)]
 pub struct TableState {
     pub folder: Option<std::path::PathBuf>,
@@ -71,6 +79,13 @@ pub struct TableState {
     /// The layer and standalone table shown as the last frame ended: another shown while the
     /// table is in its window brings the window forward.
     window_showing: (Option<u32>, Option<u32>),
+    /// What the dock shows in front, and whether the control points were in it as the last frame ended (they come to the front as
+    /// they arrive).
+    pub(crate) dock_front: DockFront,
+    pub(crate) points_seen: bool,
+    /// The layer and standalone table shown as the last frame ended: another one shown while the points are in the dock comes in
+    /// front of them, however it was opened (a command, or a click in the Contents pane).
+    dock_showing: (Option<u32>, Option<u32>),
 }
 
 /// The rows selected in a standalone table: dataset rows, sorted and once each, for the table
@@ -1318,6 +1333,22 @@ impl CellEdit {
 /// shown, docked under the map: its rows, toolbar and cell editor. Edits run as commands. While
 /// the table is in a window of its own, [`Window`] draws it there instead.
 pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
+    // The control points have a place in the same dock while the Georeference section is drawn (#6340).
+    let points = crate::analysispane::georef_points_in_dock(app, ui.ctx());
+    let showing = (app.session.table_layer, app.session.table_standalone);
+    if points && app.table.dock_showing != showing && shown(app) {
+        app.table.dock_front = DockFront::Table;
+    }
+    app.table.dock_showing = showing;
+    if points && !app.table.points_seen {
+        app.table.dock_front = DockFront::Points;
+    }
+    app.table.points_seen = points;
+    if points {
+        show_with_points(app, ui);
+        return;
+    }
+    crate::analysispane::georef_dock_left(app);
     if app.table.window.out {
         // Its window isn't drawn with no table to show: what is left of the last one goes.
         if !shown(app) {
@@ -1344,6 +1375,59 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         });
     app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, panel.response.rect);
     statistics_window(app, ui.ctx());
+}
+
+/// Whether the control points are in front of the dock now: the table, if there is one docked, is behind them and takes no keys.
+pub(crate) fn points_in_front(app: &RustGisApp) -> bool {
+    app.table.points_seen && (app.table.window.out || !shown(app) || app.table.dock_front == DockFront::Points)
+}
+
+/// The dock while the control points are in it: alone, or with the docked attribute table as a second tab. One panel either way, of
+/// the one height, so that changing tabs doesn't move the map.
+fn show_with_points(app: &mut RustGisApp, ui: &mut Ui) {
+    let docked_table = !app.table.window.out && shown(app);
+    let front_points = points_in_front(app);
+    if !front_points {
+        // The table is in front: no row of the points is under the pointer, so no mark keeps its emphasis.
+        crate::analysispane::georef_dock_left(app);
+    }
+    // The table's own upkeep runs only while it is drawn (or out in its window, as before).
+    let parts = if docked_table && !front_points { begin(app, ui.ctx()) } else { None };
+    let table_drawn = parts.is_some();
+    if app.table.window.out && !shown(app) {
+        let _ = begin(app, ui.ctx());
+    }
+    let t = Tokens::get(ui.ctx());
+    let pass = ui.ctx().cumulative_pass_nr();
+    let layer = ui.layer_id();
+    let panel = egui::Panel::bottom("attribute_table")
+        .resizable(true)
+        .default_size(250.0)
+        .size_range(120.0..=600.0)
+        .frame(egui::Frame::NONE.fill(t.pane))
+        .show(ui, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+            if docked_table {
+                body.horizontal(|ui| {
+                    for (front, label) in [(DockFront::Points, tl!("Control points")), (DockFront::Table, tl!("Attribute table"))] {
+                        if ui.selectable_label(app.table.dock_front == front, label).clicked() {
+                            app.table.dock_front = front;
+                        }
+                    }
+                });
+            }
+            if front_points {
+                crate::analysispane::georef_dock_contents(app, &mut body);
+            } else if let Some((keys, layer_id)) = parts {
+                contents(app, &mut body, keys, layer_id, &t, pass, false);
+            }
+            ui.advance_cursor_after_rect(rect);
+        });
+    if table_drawn {
+        app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, panel.response.rect);
+        statistics_window(app, ui.ctx());
+    }
 }
 
 /// The table's window, while it is out, and then a move asked for. A table opened while it is
