@@ -2367,10 +2367,10 @@ fn georef_table(
                             let Some(px) = georef_error(res).filter(|_| on) else { return };
                             let (rect, _) = ui.allocate_exact_size(vec2(bar_width - BAR_INSET, BAR_HEIGHT), egui::Sense::hover());
                             // Scaled to the point furthest off, so the longest bar is as wide as the cell.
-                            let share = if longest > 0.0 { (px / longest).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                            let fraction = if longest > 0.0 { (px / longest).clamp(0.0, 1.0) as f32 } else { 0.0 };
                             let fill = if alarm { tint(ui) } else { crate::theme::Tokens::get(ui.ctx()).accent };
                             ui.painter().rect_filled(
-                                egui::Rect::from_min_size(rect.min, vec2(rect.width() * share, rect.height())),
+                                egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height())),
                                 2.0,
                                 fill,
                             );
