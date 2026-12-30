@@ -7908,6 +7908,18 @@ mod tests {
         assert!(app.workflow.georef_history.undo.is_empty() && app.workflow.georef_history.redo.is_empty());
     }
 
+    /// #6411: a table with no owner given back to the layer its steps were typed for keeps the history (the same raster again).
+    #[test]
+    fn points_given_back_to_the_same_layer_from_no_owner_keep_the_history() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| drop(rows.pop()));
+        let a = app.workflow.georef_owner;
+        assert!(a.is_some(), "the points belong to a layer");
+        app.workflow.georef_owner = None;
+        georef_set_owner(&mut app.workflow, a);
+        assert_eq!(app.workflow.georef_history.undo.len(), 1, "the steps are that layer's");
+    }
+
     /// #6411: points typed for another layer after the table was emptied end the history: Undo would switch back over them.
     #[test]
     fn points_typed_for_another_layer_after_an_emptied_table_end_the_history() {
