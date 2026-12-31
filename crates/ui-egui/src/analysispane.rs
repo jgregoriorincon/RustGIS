@@ -1931,10 +1931,8 @@ fn georef_set_owner(w: &mut Workflow, owner: Option<(u64, u64)>) {
     // Points given to another layer end the history, from no owner too (a table with blank rows left by its layer): Undo
     // wouldn't bring them back to the layer they were typed for, and would switch the section back to it. The same layer of
     // an emptied table keeps it, as its steps are that layer's.
-    if owner.is_some() && owner != w.georef_owner {
-        if w.georef_history.has_other_owner(owner) {
-            georef_history_forget(w);
-        }
+    if owner.is_some() && owner != w.georef_owner && w.georef_history.has_other_owner(owner) {
+        georef_history_forget(w);
     }
     w.georef_owner = owner;
 }
