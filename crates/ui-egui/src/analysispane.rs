@@ -571,9 +571,6 @@ pub struct Workflow {
     /// The row the pointer is over in the table, and the row of the mark it is over on the map, as of the last frame (#5794).
     georef_hover_row: Option<usize>,
     georef_hover_mark: Option<usize>,
-    /// What the latest Compare All was asked of (layer, transformation, points): its CRS note shows beside the points while the
-    /// table still holds them.
-    georef_fit: Option<(String, String, GeorefRows)>,
     /// The fit the pane made by itself of its points (#6267), and the inputs as of the last frame, and the time they last changed.
     georef_auto: Option<GeorefAuto>,
     georef_seen: Option<(GeorefFitInputs, f64)>,
@@ -1131,7 +1128,7 @@ fn georef_forget_undone(app: &mut RustGisApp) {
         return;
     }
     if georef_answered_changed(app) {
-        (app.workflow.result, app.workflow.georef_answered, app.workflow.georef_fit) = (None, None, None);
+        (app.workflow.result, app.workflow.georef_answered) = (None, None);
     }
 }
 
@@ -1352,7 +1349,7 @@ fn drop_stale_fit_answer(app: &mut RustGisApp, asked: &GeorefFitInputs) {
     let of_the_points = w.result.as_ref().is_some_and(|r| r["transforms"].is_array() && !r["residuals"].is_array());
     let points_held = asked.layer == w.layer && asked.rows == w.georef && asked.crs == georef_entry_crs(app);
     if w.result.as_ref().is_some_and(is_fit_answer) && !(of_the_points && points_held) {
-        (app.workflow.result, app.workflow.georef_answered, app.workflow.georef_fit) = (None, None, None);
+        (app.workflow.result, app.workflow.georef_answered) = (None, None);
     }
 }
 
@@ -1997,7 +1994,7 @@ fn raster_of(map: &rustgis_engine::map::Map, key: (u64, u64)) -> Option<&rustgis
 /// any pending image click in GCP pick mode is cleared (keeping pick mode active), and an attempt still
 /// under way doesn't land here.
 fn forget_georef_answer(w: &mut Workflow) {
-    (w.georef_image, w.georef_fit, w.georef_answered) = (None, None, None);
+    (w.georef_image, w.georef_answered) = (None, None);
     (w.georef_auto, w.georef_seen, w.georef_asked) = (None, None, None);
     georef_end_edit(w);
     if let Some(pick) = w.pick.as_mut().filter(|p| p.purpose == GCP_PURPOSE) {
@@ -2535,9 +2532,6 @@ pub(crate) fn georef_dock_left(app: &mut RustGisApp) {
 /// The control points in the bottom dock: the table, as wide as the dock. The buttons that give them (Add Row, Load and Save Points,
 /// the points' system) stay in the Georeference section, where an empty table is filled.
 pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
-    let compared =
-        app.workflow.georef_fit.as_ref().is_some_and(|(layer, _, rows)| *layer == app.workflow.layer && *rows == app.workflow.georef)
-            && app.workflow.result.as_ref().is_some_and(|r| r["transforms"].is_array());
     let heads = georef_heads(georef_entry_crs(app));
     let crs_now = georef_entry_crs(app);
     let refused = georef_entry_error(app).is_some();
@@ -2563,7 +2557,7 @@ pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
     }
     app.workflow.georef_hover_row = shown.hovered;
     app.workflow.georef_typing = shown.typing;
-    if residuals.is_some() || compared {
+    if residuals.is_some() {
         let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
         ui.label(egui::RichText::new(note).small().weak());
     }
@@ -8595,7 +8589,6 @@ mod tests {
         h.state_mut().run("edit.undo", Value::Null).unwrap();
         h.run();
         assert!(h.state().workflow.result.is_none(), "{:?}", h.state().workflow.result);
-        assert!(h.state().workflow.georef_fit.is_none());
         drop(h);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -8630,7 +8623,6 @@ mod tests {
         h.state_mut().run("edit.undo", Value::Null).unwrap();
         h.run();
         assert!(h.state().workflow.result.is_none(), "{:?}", h.state().workflow.result);
-        assert!(h.state().workflow.georef_fit.is_none());
     }
 
     /// The pane's own fit is not an Apply's answer: Undo of the earlier Apply while the fit of the points is still made
@@ -9590,10 +9582,8 @@ mod tests {
         app.workflow.layer = "scan B".into();
         georef_claim(&mut app);
         assert_eq!((app.workflow.layer.as_str(), app.workflow.georef.len()), ("scan A", 1));
-        let rows = app.workflow.georef.clone();
         app.workflow.result = Some(json!({"rmse": 0.1}));
         app.workflow.error = Some("old error".into());
-        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows.clone()));
         #[cfg(not(target_arch = "wasm32"))]
         let request = app.workflow.georef_request;
         let home = app.session.map().name.clone();
@@ -9602,31 +9592,27 @@ mod tests {
         assert_eq!(app.workflow.layer, "");
         assert_eq!(app.workflow.result, Some(json!({"rmse": 0.1})));
         assert_eq!(app.workflow.error.as_deref(), Some("old error"));
-        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(app.workflow.georef_request, request, "a running fit still lands while its map is inactive");
         app.run("map.activate", json!({"name": home})).unwrap();
         georef_claim(&mut app);
         assert_eq!(app.workflow.layer, "scan A");
         assert_eq!(app.workflow.result, Some(json!({"rmse": 0.1})));
-        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
         // Removing the owner while scan B remains does not reassign typed points to scan B.
         app.run("layer.remove", json!({"layer": a})).unwrap();
         app.workflow.layer = "scan B".into();
         georef_claim(&mut app);
         assert_eq!(app.workflow.layer, "");
         assert_eq!(app.workflow.georef_owner, Some(key_a));
-        assert!(app.workflow.result.is_none() && app.workflow.error.is_none() && app.workflow.georef_fit.is_none());
+        assert!(app.workflow.result.is_none() && app.workflow.error.is_none());
         assert!(georef_target(&app).is_err(), "removed owner cannot target another raster");
         // A fit made from the retained points after the owner went stays on later frames.
         app.workflow.result = Some(json!({"rmse": 0.2}));
         app.workflow.error = Some("new error".into());
-        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows.clone()));
         georef_claim(&mut app);
         georef_claim(&mut app);
         assert_eq!(app.workflow.result, Some(json!({"rmse": 0.2})));
         assert_eq!(app.workflow.error.as_deref(), Some("new error"));
-        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
         // Opening scan B or picking it in the combo still asks before dropping points.
         app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
         assert_eq!(app.workflow.georef_replace, Some(key_of(&app, b)));
@@ -9651,10 +9637,9 @@ mod tests {
         assert_eq!(app.workflow.layer, "scan A");
         app.workflow.result = Some(json!({"rmse": 0.3}));
         app.workflow.error = Some("restored error".into());
-        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows));
         app.session.map_mut().remove_layers(&[a]);
         georef_claim(&mut app);
-        assert!(app.workflow.result.is_none() && app.workflow.error.is_none() && app.workflow.georef_fit.is_none());
+        assert!(app.workflow.result.is_none() && app.workflow.error.is_none());
         assert_eq!((app.workflow.georef_owner, app.workflow.layer.as_str()), (Some(key_a), ""));
         // Deleting the rows after the owner is removed drops the earlier layer's stale result too.
         app.workflow.result = Some(json!({"rmse": 0.1}));
@@ -10417,7 +10402,7 @@ mod tests {
         h.run();
         let app = h.state();
         assert_eq!((app.workflow.georef.len(), app.workflow.layer.as_str()), (0, "scan B"));
-        assert!(app.workflow.georef_replace.is_none() && app.workflow.georef_fit.is_none());
+        assert!(app.workflow.georef_replace.is_none());
         #[cfg(not(target_arch = "wasm32"))]
         assert_ne!(app.workflow.georef_request, before, "an older attempt's answer is not shown on the new layer");
     }
