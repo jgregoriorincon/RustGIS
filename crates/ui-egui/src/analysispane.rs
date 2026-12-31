@@ -326,44 +326,54 @@ fn georef_can_step(w: &Workflow) -> [bool; 2] {
 }
 
 /// `ui.georeference.undoPoints` and `ui.georeference.redoPoints`: the buttons' own mutation, for the surfaces that have no button
-/// (#6411). Refused, with the reason, while a question is up or when there is nothing to step.
+/// (#6411). Refused, with the reason, while the Imagery extension is off (its section is hidden, though its table and history stay),
+/// while a question is up, when there is nothing to step, or when the step can't be brought back.
 pub(crate) fn step_points(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
+    if let Some(why) = section_blocked(&app.session, "georeference") {
+        return Err(why);
+    }
     if app.workflow.georef_asking() {
         return Err(tl!("Answer the question in the Georeference section first").to_string());
     }
     if !georef_can_step(&app.workflow)[usize::from(redo)] {
         return Err(if redo { tl!("Nothing to redo in the points table") } else { tl!("Nothing to undo in the points table") }.to_string());
     }
-    georef_step_back(app, redo);
-    Ok(())
+    georef_step(app, redo)
 }
 
-/// Undo (`redo` false) or Redo of the control points table, one step (#6411). A step whose layer is gone isn't brought back: its
-/// points would have no scan to belong to.
+/// [`georef_step`] for the tests, which look at the table and the pane's error, not at the answer.
+#[cfg(test)]
 fn georef_step_back(app: &mut RustGisApp, redo: bool) {
+    let _ = georef_step(app, redo);
+}
+
+/// Undo (`redo` false) or Redo of the control points table, one step (#6411). A step whose layer is gone, or that would put points
+/// of a projected system under Shift and scale only, isn't brought back: the reason is the pane's error and the answer's.
+fn georef_step(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
     app.workflow.georef_typing = None;
     georef_record(&mut app.workflow);
     let w = &app.workflow;
-    let Some(step) = (if redo { &w.georef_history.redo } else { &w.georef_history.undo }).last() else { return };
+    let Some(step) = (if redo { &w.georef_history.redo } else { &w.georef_history.undo }).last() else { return Ok(()) };
     // As `georef_claim` keeps points whose layer is on another map of the project: only a layer in none is gone.
     if step.owner.is_some_and(|key| !app.session.project.maps.iter().any(|map| raster_of(map, key).is_some())) {
-        app.workflow.error = Some(tl!("The layer these points were typed for is gone").to_string());
-        return;
+        let why = tl!("The layer these points were typed for is gone").to_string();
+        app.workflow.error = Some(why.clone());
+        return Err(why);
     }
     // Shift and scale only takes degrees: points of a projected system aren't brought back under it (a load or Convert Points
     // is asked about, and an Undo is not).
     let transform = if step.transform_moved { &step.transform } else { &w.transform };
     if georef_shift_label(transform) && step.crs.is_some_and(|crs| crs != Crs::LonLat) {
-        app.workflow.error = Some(
-            tl!("Shift and scale only takes degrees: choose another transformation to bring back points in a projected system").to_string(),
-        );
-        return;
+        let why =
+            tl!("Shift and scale only takes degrees: choose another transformation to bring back points in a projected system").to_string();
+        app.workflow.error = Some(why.clone());
+        return Err(why);
     }
     // A mark grabbed with the mouse still down names a row of the table as it was.
     crate::mapview::georef_mark_drag_end(app);
     let w = &mut app.workflow;
     let h = &mut w.georef_history;
-    let Some(step) = (if redo { h.redo.pop() } else { h.undo.pop() }) else { return };
+    let Some(step) = (if redo { h.redo.pop() } else { h.undo.pop() }) else { return Ok(()) };
     let now = h.base.take().unwrap_or_else(|| step.clone());
     // The way back is the same change the other way: if it altered the transformation, it alters it again.
     let moved = step.transform_moved;
@@ -379,6 +389,7 @@ fn georef_step_back(app: &mut RustGisApp, redo: bool) {
     georef_end_edit(w);
     w.georef_selected = None;
     w.error = None;
+    Ok(())
 }
 
 /// Once a frame, after [`georef_record`]: a table emptied has no owner, and the layer the section shows may be another than the one
@@ -4388,11 +4399,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 );
                 if undo.on_hover_text(kept).clicked()
                     && let Err(e) = app.run("ui.georeference.undoPoints", json!({}))
+                    && app.workflow.error.as_ref() != Some(&e)
                 {
                     app.session.notify(e, true);
                 }
                 if redo.on_hover_text(tl!("Bring back the last change of the points table that Undo Points took back")).clicked()
                     && let Err(e) = app.run("ui.georeference.redoPoints", json!({}))
+                    && app.workflow.error.as_ref() != Some(&e)
                 {
                     app.session.notify(e, true);
                 }
@@ -7850,9 +7863,11 @@ mod tests {
         app.workflow.transform = "Shift and scale only".into();
         georef_record(&mut app.workflow);
         let before = app.workflow.georef.clone();
-        georef_step_back(&mut app, false);
-        assert!(app.workflow.error.is_some(), "it says why");
+        let refused = app.run("ui.georeference.undoPoints", json!({})).unwrap_err();
+        assert!(refused.contains("Shift and scale only"), "the command says why: {refused}");
+        assert_eq!(app.workflow.error.as_deref(), Some(refused.as_str()), "and the pane says the same");
         assert_eq!((app.workflow.georef.clone(), app.workflow.georef_table_crs), (before, Some(Crs::LonLat)), "and nothing moved");
+        assert_eq!(app.workflow.georef_history.undo.len(), 1, "the step stays");
     }
 
     /// #6411: Undo of a load brings back the system the user had chosen for points to come, not the file's.
@@ -8003,6 +8018,24 @@ mod tests {
         assert!(app.run("ui.georeference.redoPoints", json!({})).is_err(), "nothing more to redo");
     }
 
+    /// #6411: with the Imagery extension off the section is hidden and its commands are refused, history and table kept; on again,
+    /// the same step is there.
+    #[test]
+    fn the_points_commands_wait_while_imagery_is_off() {
+        let mut app = settled_app();
+        let before = app.workflow.georef.clone();
+        changed(&mut app, |rows| drop(rows.remove(1)));
+        app.run("extension.enable", json!({"id": "imagery", "enabled": false})).unwrap();
+        for id in ["ui.georeference.undoPoints", "ui.georeference.redoPoints"] {
+            let refused = app.run(id, json!({})).unwrap_err();
+            assert!(refused.contains("extension, which is off"), "{refused}");
+        }
+        assert_eq!((app.workflow.georef.len(), app.workflow.georef_history.undo.len()), (3, 1), "nothing moved");
+        app.run("extension.enable", json!({"id": "imagery", "enabled": true})).unwrap();
+        app.run("ui.georeference.undoPoints", json!({})).unwrap();
+        assert_eq!(app.workflow.georef, before, "the same step was there");
+    }
+
     /// #6411: a table with no owner given back to the layer its steps were typed for keeps the history (the same raster again).
     #[test]
     fn points_given_back_to_the_same_layer_from_no_owner_keep_the_history() {
@@ -8060,10 +8093,11 @@ mod tests {
         let mut app = settled_app();
         changed(&mut app, |rows| rows.clear());
         app.workflow.georef_history.undo.last_mut().unwrap().owner = Some((u64::MAX, u64::MAX));
-        georef_step_back(&mut app, false);
+        let refused = app.run("ui.georeference.undoPoints", json!({})).unwrap_err();
+        assert!(refused.contains("is gone"), "the command says why: {refused}");
         assert!(app.workflow.georef.is_empty(), "the points aren't given to nothing");
         assert_eq!(app.workflow.georef_history.undo.len(), 1);
-        assert!(app.workflow.error.is_some());
+        assert_eq!(app.workflow.error.as_deref(), Some(refused.as_str()), "and the pane says the same");
     }
 
     /// #6411: Georeference… on the layer of a table that was emptied keeps its history: Undo brings the points back.
