@@ -364,8 +364,10 @@ fn georef_step(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
     // is asked about, and an Undo is not).
     let transform = if step.transform_moved { &step.transform } else { &w.transform };
     if georef_shift_label(transform) && step.crs.is_some_and(|crs| crs != Crs::LonLat) {
-        let why =
-            tl!("Shift and scale only takes degrees: choose another transformation to bring back points in a projected system").to_string();
+        let why = tl!(
+            "Shift and scale only takes WGS 84 longitude and latitude: choose another transformation to bring back points in another system"
+        )
+        .to_string();
         app.workflow.error = Some(why.clone());
         return Err(why);
     }
