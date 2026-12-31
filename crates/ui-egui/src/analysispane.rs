@@ -87,6 +87,8 @@ struct GeorefStep {
     /// The system chosen for points to come (the Points system list).
     crs_pref: Option<Crs>,
     transform_moved: bool,
+    /// Whether this step's own change altered the system for points to come (a load); one chosen on its own since stays.
+    pref_moved: bool,
 }
 
 impl GeorefStep {
@@ -118,6 +120,7 @@ impl GeorefStep {
             transform: w.transform.clone(),
             crs_pref: w.georef_crs_pref,
             transform_moved: false,
+            pref_moved: false,
         }
     }
 
@@ -186,6 +189,11 @@ impl GeorefHistory {
             bytes += step.rows.iter().filter(|r| seen.insert(std::sync::Arc::as_ptr(r))).map(row_bytes).sum::<usize>();
         }
         bytes
+    }
+
+    /// Whether a step, or the base, was typed for a layer other than `owner`: Undo would switch the section back to it.
+    fn has_other_owner(&self, owner: Option<(u64, u64)>) -> bool {
+        self.undo.iter().chain(&self.redo).chain(self.base.as_ref()).any(|s| s.owner.is_some_and(|o| Some(o) != owner))
     }
 
     /// Keeps a step each way, the oldest going first past the step limit, and says so when one went.
@@ -268,6 +276,10 @@ fn georef_record(w: &mut Workflow) {
             // A transformation chosen on its own stays through Undo and Redo of any step before it.
             h.undo.iter_mut().chain(&mut h.redo).for_each(|s| s.transform_moved = false);
         }
+        if base.crs_pref != w.georef_crs_pref {
+            // So does a system chosen for points to come.
+            h.undo.iter_mut().chain(&mut h.redo).for_each(|s| s.pref_moved = false);
+        }
         (base.crs, base.owner, base.transform, base.crs_pref) =
             (w.georef_table_crs, w.georef_owner, w.transform.clone(), w.georef_crs_pref);
         h.base = Some(base);
@@ -310,6 +322,7 @@ fn georef_record(w: &mut Workflow) {
             h.base = Some(before);
         } else {
             before.transform_moved = before.transform != now.transform;
+            before.pref_moved = before.crs_pref != now.crs_pref;
             h.push(false, before);
             h.base = Some(now);
         }
@@ -378,14 +391,18 @@ fn georef_step(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
     let Some(step) = (if redo { h.redo.pop() } else { h.undo.pop() }) else { return Ok(()) };
     let now = h.base.take().unwrap_or_else(|| step.clone());
     // The way back is the same change the other way: if it altered the transformation, it alters it again.
-    let moved = step.transform_moved;
-    h.push(!redo, GeorefStep { transform_moved: moved, ..now });
+    let (moved, pref_moved) = (step.transform_moved, step.pref_moved);
+    h.push(!redo, GeorefStep { transform_moved: moved, pref_moved, ..now });
     w.georef = step.rows.iter().map(|row| (**row).clone()).collect();
-    (w.georef_owner, w.georef_table_crs, w.georef_crs_pref) = (step.owner, step.crs, step.crs_pref);
+    (w.georef_owner, w.georef_table_crs) = (step.owner, step.crs);
+    if pref_moved {
+        w.georef_crs_pref = step.crs_pref;
+    }
     if moved {
         w.transform = step.transform.clone();
     }
-    w.georef_history.base = Some(GeorefStep { transform_moved: false, transform: w.transform.clone(), ..step });
+    w.georef_history.base =
+        Some(GeorefStep { transform_moved: false, pref_moved: false, transform: w.transform.clone(), crs_pref: w.georef_crs_pref, ..step });
     w.georef_history.fit();
     // Rows have other numbers now: a row's pick and selection named the old ones.
     georef_end_edit(w);
@@ -404,8 +421,7 @@ fn georef_history_layer_chosen(app: &mut RustGisApp) {
     }
     let map = app.session.map();
     let Some(key) = map.layer_by_name(&w.layer).filter(|l| l.is_raster()).map(|l| (map.instance_id(), l.instance_id())) else { return };
-    let h = &w.georef_history;
-    if h.undo.iter().chain(&h.redo).chain(h.base.as_ref()).any(|s| s.owner.is_some_and(|o| o != key)) {
+    if w.georef_history.has_other_owner(Some(key)) {
         georef_history_forget(&mut app.workflow);
     }
 }
@@ -1916,8 +1932,7 @@ fn georef_set_owner(w: &mut Workflow, owner: Option<(u64, u64)>) {
     // wouldn't bring them back to the layer they were typed for, and would switch the section back to it. The same layer of
     // an emptied table keeps it, as its steps are that layer's.
     if owner.is_some() && owner != w.georef_owner {
-        let h = &w.georef_history;
-        if h.undo.iter().chain(&h.redo).chain(h.base.as_ref()).any(|s| s.owner.is_some_and(|o| Some(o) != owner)) {
+        if w.georef_history.has_other_owner(owner) {
             georef_history_forget(w);
         }
     }
@@ -8036,6 +8051,39 @@ mod tests {
         app.run("extension.enable", json!({"id": "imagery", "enabled": true})).unwrap();
         app.run("ui.georeference.undoPoints", json!({})).unwrap();
         assert_eq!(app.workflow.georef, before, "the same step was there");
+    }
+
+    /// #6411: the system chosen for points to come, on its own, stays through Undo of a step before it.
+    #[test]
+    fn a_points_system_chosen_after_a_step_stays_through_undo_and_redo() {
+        let mut app = settled_app();
+        changed(&mut app, |rows| drop(rows.remove(1)));
+        app.workflow.georef_crs_pref = Some(Crs::Epsg(32613));
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef.len(), 4);
+        assert_eq!(app.workflow.georef_crs_pref, Some(Crs::Epsg(32613)), "the choice made since stays");
+        georef_step_back(&mut app, true);
+        assert_eq!(app.workflow.georef_crs_pref, Some(Crs::Epsg(32613)));
+    }
+
+    /// #6411: the system chosen for points to come after a load stays through Undo of the load, which took the file's.
+    #[test]
+    fn a_points_system_chosen_after_a_load_stays_through_undo_of_it() {
+        let mut app = settled_app();
+        app.workflow.georef.clear();
+        georef_claim(&mut app);
+        georef_record(&mut app.workflow);
+        let rows = vec![(true, ["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string()])];
+        app.workflow.georef_crs_pref = Some(Crs::Epsg(32613));
+        georef_crs_apply(&mut app, CrsChange { to: Crs::Epsg(32613), follow: false, then_transform: None }, Some(rows));
+        georef_claim(&mut app);
+        georef_crs_settle(&mut app);
+        georef_record(&mut app.workflow);
+        app.workflow.georef_crs_pref = Some(Crs::Epsg(3857));
+        georef_record(&mut app.workflow);
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.georef_crs_pref, Some(Crs::Epsg(3857)), "the choice made after the load stays");
     }
 
     /// #6411: a table with no owner given back to the layer its steps were typed for keeps the history (the same raster again).
