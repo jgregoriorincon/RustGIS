@@ -213,19 +213,22 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
         })
     {
         let hit = layout.hit(p.0, p.1);
+        let shift = ui.input(|i| i.modifiers.shift);
         // Shift+click picks an element with the others (Align and Distribute act on them) or lets it go;
         // on empty page it leaves the picks alone.
-        if ui.input(|i| i.modifiers.shift) {
+        if shift {
             if let Some(id) = hit {
                 app.layout.toggle(id, layout);
             }
         } else {
-            app.layout.selected = hit;
-        }
-        // A click on the element already selected brings back the pane closed over it (in the
-        // layout's window the pane is always there).
-        if !super::window::detached(app) && app.layout.selected.is_some_and(|id| app.layout.formatted == Some((layout.instance_id(), id))) {
-            app.ui.open_right(crate::RightPane::Format);
+            app.layout.select(hit);
+            // A click on the element already selected brings back the pane closed over it (in the
+            // layout's window the pane is always there).
+            if !super::window::detached(app)
+                && app.layout.selected.is_some_and(|id| app.layout.formatted == Some((layout.instance_id(), id)))
+            {
+                app.ui.open_right(crate::RightPane::Format);
+            }
         }
     }
     // A right-click selects what is under it, unless that is selected already, and so opens the
@@ -241,12 +244,18 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
         })
     {
         let hit = layout.hit(p.0, p.1);
-        // On one of several picked, the menu is for all of them: the selection stays.
-        if hit != app.layout.selected && !hit.is_some_and(|id| app.layout.picked(layout).contains(&id)) {
-            app.layout.selected = hit;
+        // On one of several picked, it becomes the selected one and the others stay picked: the menu
+        // acts on what is under the pointer, and Align and Distribute on all of them.
+        if let Some(id) = hit.filter(|id| app.layout.picked(layout).contains(id)) {
+            app.layout.promote(id, layout);
+        } else if hit != app.layout.selected {
+            app.layout.select(hit);
         }
     }
+    // Not with Shift: the two clicks of a Shift+double-click pick and let go of an element, and the
+    // one selected is not the one under the pointer.
     if resp.double_clicked()
+        && !ui.input(|i| i.modifiers.shift)
         && let Some(id) = app.layout.selected
         && matches!(layout.element(id).map(|e| &e.kind), Some(ElementKind::MapFrame { .. }))
     {

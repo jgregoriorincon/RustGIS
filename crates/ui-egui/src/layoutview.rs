@@ -238,6 +238,7 @@ pub struct LayoutView {
     /// element they were picked with: they count only while it is still the selected one.
     also: Vec<u32>,
     also_for: Option<u32>,
+    also_in: Option<u64>,
     /// The selection the Format pane last opened for, by layout and element (ids are per layout):
     /// a new one opens it again, so closing the pane keeps the selection without the pane coming
     /// back by itself.
@@ -656,7 +657,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.layout.selected = None;
     }
     // The picks beside the selected element go with whatever selected another one.
-    app.layout.keep();
+    app.layout.keep(&layout);
     // Selecting an element shows its properties in the Format pane (#516). The pane is drawn
     // before the page, so it shows them from the next frame. In the layout's window the pane is
     // always there, beside the sheet: the main window's right pane stays as it is.

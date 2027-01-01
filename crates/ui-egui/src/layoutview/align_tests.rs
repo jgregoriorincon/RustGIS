@@ -71,6 +71,39 @@ fn the_align_buttons_act_on_the_picked_elements() {
     assert_eq!(xs(&h, li, &ids), [10.0, 45.0, 90.0]);
 }
 
+/// Distribute with a locked element among three leaves two that can move: the command refuses, and
+/// the click says why instead of doing nothing.
+#[test]
+fn a_distribute_the_command_refuses_is_said() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(10.0, 0.0, 10.0, 10.0), (50.0, 20.0, 20.0, 10.0), (90.0, 40.0, 10.0, 10.0)]);
+    app.run("layout.update", json!({"layout": li, "element": ids[2], "locked": true})).unwrap();
+    let layout = app.session.project.layouts[li].clone();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(700.0, 260.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            let layout = app.session.project.layouts[li].clone();
+            if let Some(id) = app.layout.selected {
+                super::element_actions(app, ui, &layout, li, id);
+            }
+        },
+        app,
+    );
+    h.state_mut().layout.selected = Some(ids[0]);
+    h.state_mut().layout.toggle(ids[1], &layout);
+    h.state_mut().layout.toggle(ids[2], &layout);
+    h.run_steps(2);
+    let (mark, before) = (h.state().session.notice_mark(), h.state().session.undo_depth());
+    h.get_by_label("Distribute Horizontally").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.undo_depth(), before, "nothing moved");
+    let said: Vec<String> = h.state().session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    let shown = h.state().dialogs.error.clone();
+    assert!(
+        said.iter().any(|t| t.contains("three or more")) || shown.as_deref().is_some_and(|e| e.contains("three or more")),
+        "the refusal is shown: notices {said:?}, error {shown:?}"
+    );
+}
+
 /// Shift+click on the page picks a second element beside the first, and a plain click goes back
 /// to one; a right-click on a picked element keeps them all.
 #[test]
@@ -115,11 +148,23 @@ fn shift_click_picks_a_second_element_on_the_page() {
     assert_eq!(picked(&h), vec![ids[0]]);
     click(&mut h, centre(1), Modifiers::SHIFT, PointerButton::Primary);
     assert_eq!(picked(&h), vec![ids[0], ids[1]], "Shift+click added the second");
-    // A right-click on a picked element keeps them (the menu is for both).
+    // A right-click on a picked element makes it the selected one and keeps the other: its menu acts on
+    // what is under the pointer, not on the first one picked.
     click(&mut h, centre(1), Modifiers::NONE, PointerButton::Secondary);
-    assert_eq!(picked(&h), vec![ids[0], ids[1]]);
-    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    assert_eq!(picked(&h), vec![ids[1], ids[0]]);
+    assert_eq!(h.state().layout.selected, Some(ids[1]));
+    h.get_by_label_contains("Delete Element").click();
+    h.run_steps(3);
+    let l = &h.state().session.project.layouts[li];
+    assert!(l.element(ids[1]).is_none() && l.element(ids[0]).is_some(), "Delete took the element under the pointer");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(2);
+    // A plain click on the selected one drops the other: it is not picked any more.
+    click(&mut h, centre(0), Modifiers::NONE, PointerButton::Primary);
+    click(&mut h, centre(1), Modifiers::SHIFT, PointerButton::Primary);
+    assert_eq!(picked(&h), vec![ids[0], ids[1]]);
+    click(&mut h, centre(0), Modifiers::NONE, PointerButton::Primary);
+    assert_eq!(picked(&h), vec![ids[0]], "a click without Shift on the selected element leaves it alone");
     // A plain click on the second goes back to it alone.
     click(&mut h, centre(1), Modifiers::NONE, PointerButton::Primary);
     assert_eq!(picked(&h), vec![ids[1]]);

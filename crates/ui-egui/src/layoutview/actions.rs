@@ -41,7 +41,8 @@ pub(super) fn element_actions(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout
             }
         }
         for (axis, label) in DISTRIBUTE {
-            if ui.add_enabled(n >= 3, egui::Button::new(tl!(label))).on_hover_text(tl!(DISTRIBUTE_TIP)).clicked() {
+            let button = ui.add_enabled(n >= 3, egui::Button::new(tl!(label)));
+            if button.on_hover_text(tl!(DISTRIBUTE_TIP)).on_disabled_hover_text(tl!(DISTRIBUTE_TIP)).clicked() {
                 distribute_elements(app, layout, li, axis);
             }
         }
@@ -163,7 +164,8 @@ pub(super) fn element_menu(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, l
     });
     crate::widgets::submenu(ui, tl!("Distribute"), |ui| {
         for (axis, label) in DISTRIBUTE {
-            if menu_row(ui, "", tl!(label), "", n >= 3).on_hover_text(tl!(DISTRIBUTE_TIP)).clicked() {
+            let row = menu_row(ui, "", tl!(label), "", n >= 3);
+            if row.on_hover_text(tl!(DISTRIBUTE_TIP)).on_disabled_hover_text(tl!(DISTRIBUTE_TIP)).clicked() {
                 distribute_elements(app, layout, li, axis);
                 ui.close();
             }
