@@ -2733,7 +2733,9 @@ fn gcp_write(s: &mut Session, p: &Value) -> CmdResult {
 fn compare_answer(pts: &[Gcp], kinds: &[Kind], residuals: bool, leave_one_out: bool) -> CmdResult {
     let (reports, best) = georef::compare(pts, kinds, leave_one_out);
     if reports.iter().all(|(_, r)| r.is_err()) {
-        return Err("the points can't fix any transform: give at least two, not on top of each other".into());
+        // The reason of each one asked: a list of one that is short of points isn't "on top of each other".
+        let why: Vec<String> = reports.iter().filter_map(|(k, r)| r.as_ref().err().map(|e| format!("{}: {e}", k.id()))).collect();
+        return Err(format!("the points can't fix any transform asked ({})", why.join("; ")));
     }
     let transforms = reports
         .iter()

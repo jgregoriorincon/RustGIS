@@ -28,6 +28,8 @@ use raster_fixture::{dem_b64, dem_tiff_b64, odd_dem_tiff_b64, utm_tiff_b64};
 
 #[path = "tests/checkpoints.rs"]
 mod checkpoints;
+#[path = "tests/compare_transforms.rs"]
+mod compare_transforms;
 #[path = "tests/layout_page_noted.rs"]
 mod layout_page_noted;
 
@@ -7129,7 +7131,7 @@ fn a_task_and_a_notebook_run_here_what_the_copy_cannot() {
     }
 }
 
-/// #4714: the pane's fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
+/// #4714: the pane's fit and comparison are made ahead on a thread, as the Georeference pane's Apply is: what
 /// lands is what the command answers here, a Cancel stops it, and a wrong request is refused as it starts.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -7172,7 +7174,7 @@ fn a_fit_made_ahead_lands_what_the_command_answers_here() {
     let read = crate::cmd::reads::read_ahead(&mut s, "raster.gcpFit", &typo).unwrap().run(&Control::new()).unwrap();
     crate::cmd::reads::read_land(&mut s, read).unwrap();
     assert_eq!(said(&s, mark), here);
-    // Compare All reads it too (#6503): a typo is said once here, and once as the request starts when it is made ahead.
+    // The comparison reads it too (#6503): a typo is said once here, and once as the request starts when it is made ahead.
     let compare = json!({"points": points_of(map), "compare": true, "leaveOneOut": "ture"});
     let mark = s.notice_mark();
     s.run("raster.gcpFit", &compare).unwrap();
@@ -7181,51 +7183,6 @@ fn a_fit_made_ahead_lands_what_the_command_answers_here() {
     let read = crate::cmd::reads::read_ahead(&mut s, "raster.gcpFit", &compare).unwrap().run(&Control::new()).unwrap();
     crate::cmd::reads::read_land(&mut s, read).unwrap();
     assert_eq!(said(&s, mark), 1, "said once as the comparison made ahead starts");
-}
-
-/// #6503: Compare All fits the listed transformations only, each with its residuals when asked, and recommends nothing without the
-/// leave-one-out; asked as before it answers as before. A list that can't be read is refused, here and as a fit made ahead starts.
-#[test]
-fn compare_answers_the_transformations_listed() {
-    let mut s = world();
-    let wobble = |i: usize| ((i * 37 % 11) as f64 - 5.0) * 0.4;
-    let points: Vec<Value> = (0..12)
-        .map(|i| {
-            let (c, r) = (f64::from(i % 4) * 100.0, f64::from(i / 4) * 100.0);
-            json!([c, r, 500_000.0 + 10.0 * c + 2.0 * r + wobble(i as usize), 4_000_000.0 - 10.0 * r + c + wobble(i as usize + 50)])
-        })
-        .collect();
-    let ids =
-        |a: &Value| a["transforms"].as_array().unwrap().iter().map(|t| t["transform"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    let all = s.run("raster.gcpFit", &json!({"points": points, "compare": true})).unwrap();
-    assert_eq!(ids(&all), ["similarity", "affine", "projective", "polynomial2", "polynomial3", "spline"], "as before without a list");
-    assert!(all["transforms"][1]["residuals"].is_null(), "the errors only, as before");
-
-    let some = s.run("raster.gcpFit", &json!({"points": points, "compare": true, "transforms": ["spline", "affine"]})).unwrap();
-    assert_eq!(ids(&some), ["affine", "spline"], "only those listed, in the usual order");
-    assert!(some["recommended"].is_string(), "{some}");
-
-    let full = s.run("raster.gcpFit", &json!({"points": points, "compare": true, "transforms": ["affine"], "residuals": true})).unwrap();
-    assert_eq!(full["transforms"][0]["residuals"].as_array().map(Vec::len), Some(12), "{full}");
-    assert!(full["transforms"][0]["residuals"][0]["leaveOneOut"].is_object(), "each point's left-out error comes with it");
-
-    let quick = s.run("raster.gcpFit", &json!({"points": points, "compare": true, "leaveOneOut": false})).unwrap();
-    assert!(quick["recommended"].is_null(), "nothing to recommend by without the leave-one-out: {quick}");
-    assert!(quick["transforms"][1]["leaveOneOut"].is_null() && quick["transforms"][1]["rmse"]["pixels"].is_f64(), "{quick}");
-
-    // One that is listed and short of points is a row with its reason, not a refusal.
-    let few: Vec<Value> = [0, 1, 4].iter().map(|&i| points[i].clone()).collect();
-    let short = s.run("raster.gcpFit", &json!({"points": few, "compare": true, "transforms": ["affine", "polynomial3"]})).unwrap();
-    assert!(short["transforms"][0]["rmse"].is_object());
-    assert!(short["transforms"][1]["error"].as_str().is_some_and(|e| e.contains("at least 10")), "{short}");
-
-    for wrong in [json!([]), json!(["magic"]), json!("affine"), json!([3]), json!(["affine", null])] {
-        let asked = json!({"points": points, "compare": true, "transforms": wrong});
-        let here = s.run("raster.gcpFit", &asked).unwrap_err();
-        assert!(here.contains("transforms"), "{wrong}: {here}");
-        #[cfg(not(target_arch = "wasm32"))]
-        assert_eq!(crate::cmd::reads::read_ahead(&mut s, "raster.gcpFit", &asked).err(), Some(here), "{wrong}: refused as it starts");
-    }
 }
 
 /// #5207: a control point file's text goes in and out of the table: the points come back as they went, a switched-off
