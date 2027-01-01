@@ -2558,7 +2558,12 @@ pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
     app.workflow.georef_hover_row = shown.hovered;
     app.workflow.georef_typing = shown.typing;
     if residuals.is_some() {
-        let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
+        let crs = georef_entry_crs(app).label();
+        let note = if shown.map_columns {
+            crate::i18n::fmt("Residual (map) and Without (map) are in {crs}", &[("crs", &crs)])
+        } else {
+            crate::i18n::fmt("Residuals in the map's units, in {crs}, need a wider table", &[("crs", &crs)])
+        };
         ui.label(egui::RichText::new(note).small().weak());
     }
     if shown.removed.is_some() || shown.edit.is_some() {
@@ -2602,16 +2607,19 @@ struct TableOut {
     clicked: Option<usize>,
     /// The cell of the table that has the keyboard (#6411).
     typing: Option<(usize, usize)>,
+    /// Whether the columns of the error in the map's units were drawn (they need a wider table).
+    map_columns: bool,
 }
 
 /// Which of the columns of a point's error the table has room for (#6381): the length of the offset is shown whenever the fit is,
 /// and as the dock narrows the columns go in the order of what they say least: the error without the point, then the offsets in
-/// the file's two directions, then the bar.
+/// the file's two directions, then the bar; the residual and the error without the point in the map's units go before all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ErrorColumns {
     bar: bool,
     offsets: bool,
     without: bool,
+    map: bool,
 }
 
 /// The widths of the table from which each optional column of [`ErrorColumns`] is shown (points; the four cells, the box, the
@@ -2619,6 +2627,7 @@ struct ErrorColumns {
 const BAR_FROM: f32 = 500.0;
 const OFFSETS_FROM: f32 = 600.0;
 const WITHOUT_FROM: f32 = 700.0;
+const MAP_FROM: f32 = 810.0;
 /// Each column of data is as wide as the others from this much, and at most `EVEN_UP_TO` wide.
 const EVEN_FROM: f32 = 90.0;
 const EVEN_UP_TO: f32 = 150.0;
@@ -2626,6 +2635,8 @@ const EVEN_UP_TO: f32 = 150.0;
 const COMPACT_LENGTH: f32 = 44.0;
 const COMPACT_BAR: f32 = 44.0;
 const COMPACT_WITHOUT: f32 = 56.0;
+/// The columns in the map's units are wide enough for their whole headings.
+const COMPACT_MAP: f32 = 80.0;
 /// The bar of the error: its height, and the room it leaves in its column.
 const BAR_HEIGHT: f32 = 8.0;
 const BAR_INSET: f32 = 6.0;
@@ -2633,12 +2644,12 @@ const BAR_INSET: f32 = 6.0;
 impl ErrorColumns {
     /// How many columns of the fit there are: the length, and those that are wanted.
     fn count(self) -> usize {
-        1 + usize::from(self.bar) + usize::from(self.without) + if self.offsets { 2 } else { 0 }
+        1 + usize::from(self.bar) + usize::from(self.without) + if self.offsets { 2 } else { 0 } + if self.map { 2 } else { 0 }
     }
 }
 
 fn georef_error_columns(width: f32) -> ErrorColumns {
-    ErrorColumns { bar: width >= BAR_FROM, offsets: width >= OFFSETS_FROM, without: width >= WITHOUT_FROM }
+    ErrorColumns { bar: width >= BAR_FROM, offsets: width >= OFFSETS_FROM, without: width >= WITHOUT_FROM, map: width >= MAP_FROM }
 }
 
 /// The two numbers of the offset of a point's fit in the file's pixels (column, row), if the fit gave both as numbers.
@@ -2681,6 +2692,23 @@ fn georef_px(v: f64, signed: bool) -> String {
     // What rounds to nothing is written as +0: "-0.00" would read as a fit off to the other side.
     let v = if (v * 10f64.powi(decimals as i32)).round() == 0.0 { 0.0 } else { v };
     if signed { format!("{v:+.decimals$}") } else { format!("{v:.decimals$}") }
+}
+
+/// The length of a point's residual in the map's units, if the fit gave both numbers.
+fn georef_map_error(res: &Value) -> Option<f64> {
+    let a = res["map"].as_array()?;
+    let (x, y) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+    Some(x.hypot(y)).filter(|v| v.is_finite())
+}
+
+/// An error in the map's units as the table writes it: three significant digits (a residual in degrees is far below 0.01), and an
+/// exact fit's in powers of ten, not a row of zeros.
+fn georef_map_units(v: f64) -> String {
+    if v != 0.0 && v.abs() < 1e-4 {
+        return format!("{v:.1e}");
+    }
+    let decimals = if v == 0.0 { 0 } else { (2 - v.abs().log10().floor() as i32).clamp(0, 12) as usize };
+    format!("{v:.decimals$}")
 }
 
 /// The table of control points: a row each, its cells typed, a box to leave a point out, what the fit says of it and the buttons
@@ -2728,20 +2756,21 @@ fn georef_table(
     let even = share / (4 + extras) as f32;
     // With the room for it every column of data is as wide as the others (up to a limit); in a narrow dock the fit's columns keep
     // their small widths and the four cells share what is left, the coordinates, with more digits, taking most of it (#6333).
-    let (length_width, bar_width, without_width, widths) = if even >= EVEN_FROM {
+    let (length_width, bar_width, without_width, map_width, widths) = if even >= EVEN_FROM {
         let each = even.min(EVEN_UP_TO);
-        (each, each, each, [each; 4])
+        (each, each, each, each, [each; 4])
     } else {
         let (length_width, bar_width, without_width) = (COMPACT_LENGTH, COMPACT_BAR, COMPACT_WITHOUT);
         // Their room is kept with the fit or without it, so the cells don't move when the fit lands.
         let fit = length_width
             + if wanted.offsets { 2.0 * length_width } else { 0.0 }
             + if wanted.bar { bar_width } else { 0.0 }
-            + if wanted.without { without_width } else { 0.0 };
+            + if wanted.without { without_width } else { 0.0 }
+            + if wanted.map { 2.0 * COMPACT_MAP } else { 0.0 };
         let room = (share - fit).max(0.0);
         let pixel = (room * 0.22).min(42.0);
         let coordinate = (room / 2.0 - pixel).min(110.0);
-        (length_width, bar_width, without_width, [pixel, pixel, coordinate, coordinate])
+        (length_width, bar_width, without_width, COMPACT_MAP, [pixel, pixel, coordinate, coordinate])
     };
     let mut table = egui_extras::TableBuilder::new(ui)
         .id_salt("wf_gcps")
@@ -2772,6 +2801,9 @@ fn georef_table(
         if e.without {
             table = table.column(egui_extras::Column::exact(without_width));
         }
+        if e.map {
+            table = table.column(egui_extras::Column::exact(map_width)).column(egui_extras::Column::exact(map_width));
+        }
     }
     // The heading of each coordinate is the name of the cells under it, for a screen reader.
     let mut head_ids = Vec::new();
@@ -2796,6 +2828,12 @@ fn georef_table(
                 }
                 if e.without {
                     header.col(|ui| head(ui, tl!("Without"), tl!("Error of this point in the fit made without it, in pixels")));
+                }
+                if e.map {
+                    header.col(|ui| head(ui, tl!("Residual (map)"), tl!("Residual in the map's units")));
+                    header.col(|ui| {
+                        head(ui, tl!("Without (map)"), tl!("Error of this point in the fit made without it, in the map's units"))
+                    });
                 }
             }
         })
@@ -2889,6 +2927,28 @@ fn georef_table(
                             }
                         });
                     }
+                    if e.map {
+                        row.col(|ui| {
+                            if !on {
+                                return;
+                            }
+                            match georef_map_error(res) {
+                                Some(v) => drop(ui.label(egui::RichText::new(georef_map_units(v)).small())),
+                                None if offset.is_some() => dash(ui, tl!("No residual in the map's units")),
+                                None => {}
+                            }
+                        });
+                        row.col(|ui| {
+                            if !on {
+                                return;
+                            }
+                            match (res["leaveOneOut"]["map"].as_f64().filter(|v| v.is_finite()), offset) {
+                                (Some(v), Some(_)) => drop(ui.label(egui::RichText::new(georef_map_units(v)).small())),
+                                (None, Some(_)) => dash(ui, tl!("Not known: the fit without this point isn't made here")),
+                                (_, None) => {}
+                            }
+                        });
+                    }
                 }
                 row.col(|ui| {
                     let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
@@ -2917,7 +2977,7 @@ fn georef_table(
     if let Some(i) = remove {
         rows.remove(i);
     }
-    TableOut { edit, removed: remove, hovered, clicked, typing }
+    TableOut { edit, removed: remove, hovered, clicked, typing, map_columns: extra.is_some_and(|e| e.map) }
 }
 
 /// The `transform` a choice sends for `points` control points: none for shift and scale, and for
@@ -5750,47 +5810,8 @@ fn fit_view(ui: &mut Ui, r: &Value) {
         return;
     }
     ui.label(small(crate::i18n::fmt("{id}: RMSE {rmse}", &[("id", r["transform"].as_str().unwrap_or("")), ("rmse", &pair(&r["rmse"]))])));
-    // Only the rows in view are laid out: a fit of the 1000 points the engine takes has a row each.
-    let height = ui.spacing().interact_size.y;
-    let residuals = r["residuals"].as_array().map_or(&[][..], Vec::as_slice);
-    egui_extras::TableBuilder::new(ui)
-        .id_salt("wf_fit_one")
-        .striped(true)
-        .vscroll(true)
-        .max_scroll_height(200.0)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(egui_extras::Column::exact(40.0))
-        .column(egui_extras::Column::auto())
-        .column(egui_extras::Column::remainder())
-        .header(height, |mut header| {
-            for h in [tl!("Point"), tl!("Residual"), tl!("Left out")] {
-                header.col(|ui| drop(ui.label(small(h.to_string()).strong())));
-            }
-        })
-        .body(|body| {
-            body.rows(height, residuals.len(), |mut row| {
-                let i = row.index();
-                let res = &residuals[i];
-                row.col(|ui| drop(ui.label(small((i + 1).to_string()))));
-                if res.is_null() {
-                    row.col(|ui| drop(ui.label(small("–".into()))));
-                    row.col(|ui| drop(ui.label(small("–".into()))));
-                } else {
-                    // Each residual is an (x, y) offset: its length is what is shown.
-                    let len =
-                        |v: &Value| v.as_array().map_or(0.0, |a| a.iter().filter_map(Value::as_f64).map(|x| x * x).sum::<f64>().sqrt());
-                    row.col(|ui| cell(ui, &json!({"pixels": len(&res["pixels"]), "map": len(&res["map"])})));
-                    row.col(|ui| {
-                        if res["leaveOneOut"].is_null() {
-                            drop(ui.label(small("–".into())));
-                        } else {
-                            cell(ui, &res["leaveOneOut"]);
-                        }
-                    });
-                }
-            });
-        });
-    // Why a "Left out" cell is empty, as the engine says it.
+    // Each point's error is in the dock's table, in pixels and in the map's units: here only the fit's own RMSE.
+    // Why the error without a point is empty there, as the engine says it.
     if let Some(note) = r["leaveOneOutNote"].as_str() {
         ui.label(small(note.to_string()).weak());
     }
@@ -7511,7 +7532,8 @@ mod tests {
         let dash_in_row = |h: &egui_kittest::Harness<'_, RustGisApp>| {
             h.query_all_by_label("–").filter(|d| (d.rect().center().y - row_y).abs() < 4.0).count()
         };
-        assert_eq!(dash_in_row(&h), 1, "the point whose error without it is unknown shows a dash, not a zero");
+        // One dash in the error without the point, in pixels, and one in the map's units.
+        assert_eq!(dash_in_row(&h), 2, "the point whose error without it is unknown shows a dash, not a zero");
         let h = error_dock(1100.0, &[0], h.state().workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()).unwrap().unwrap());
         assert_eq!(count(&h, "+0.30") + count(&h, "0.50") + count(&h, "0.75"), 0, "a point left out has no errors");
         assert_eq!(count(&h, "5.00"), 1, "the others keep theirs");
@@ -7542,9 +7564,34 @@ mod tests {
         assert_eq!(shown(1100.0), (1, 1, 1), "all");
         assert_eq!(shown(640.0), (0, 1, 1), "without the error without the point");
         assert_eq!(shown(540.0), (0, 0, 1), "without the offsets");
-        assert_eq!(georef_error_columns(520.0), ErrorColumns { bar: true, offsets: false, without: false });
-        assert_eq!(georef_error_columns(450.0), ErrorColumns { bar: false, offsets: false, without: false });
+        assert_eq!(georef_error_columns(520.0), ErrorColumns { bar: true, offsets: false, without: false, map: false });
+        assert_eq!(georef_error_columns(450.0), ErrorColumns { bar: false, offsets: false, without: false, map: false });
         assert_eq!(shown(450.0), (0, 0, 1), "the length stays at any width");
+    }
+
+    /// #6503: the residual and the error without the point in the map's units are columns of a wide dock (not a hover), written with
+    /// three significant digits, and a narrower dock says it needs more room for them.
+    #[test]
+    fn the_errors_in_the_maps_units_are_columns_of_a_wide_dock() {
+        use egui_kittest::kittest::Queryable as _;
+        assert_eq!(georef_error_columns(MAP_FROM - 1.0), ErrorColumns { bar: true, offsets: true, without: true, map: false });
+        assert!(georef_error_columns(MAP_FROM).map);
+        assert_eq!(georef_map_units(0.139_2), "0.139");
+        assert_eq!(georef_map_units(0.0005), "0.000500");
+        assert_eq!(georef_map_units(12_345.6), "12346");
+        assert_eq!(georef_map_units(0.0), "0");
+        assert_eq!(georef_map_units(1.5e-7), "1.5e-7");
+        let point = json!({"pixels": [0.3, -0.4], "map": [0.0003, -0.0004], "leaveOneOut": {"pixels": 0.75, "map": 0.00123}});
+        assert_eq!(georef_map_error(&point), Some(0.0005));
+        assert_eq!(georef_map_error(&json!({"pixels": [0.3, -0.4], "map": [null, 1.0]})), None);
+        let fit = json!({"transform": "affine", "residuals": vec![point; 4]});
+        let shown = |width: f32| {
+            let h = error_dock(width, &[], fit.clone());
+            let n = |t: &str| h.query_all_by_label(t).count();
+            (n("0.000500"), n("0.00123"), n("Residual (map)"), n("Without (map)"))
+        };
+        assert_eq!(shown(1100.0), (4, 4, 1, 1), "a wide dock has the columns");
+        assert_eq!(shown(640.0), (0, 0, 0, 0), "a narrow one doesn't");
     }
 
     /// #6381: a wide dock gives its room to the columns, and every column of data is as wide as the others.
@@ -8553,11 +8600,11 @@ mod tests {
         h.run();
         let labels = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("Residual").count();
         let with = labels(&h);
-        assert!(with >= 2, "the fit's table and the column are drawn: {with}");
+        assert!(with >= 1, "the column of the fit is drawn: {with}");
         h.state_mut().workflow.georef[0].1[2] = "10.01".into();
         h.run();
-        // The fit's own table and the points' column both: neither stays beside points they weren't made of.
-        assert_eq!(labels(&h), with - 2, "the column of the old fit is gone: {with} -> {}", labels(&h));
+        // The points' column: it doesn't stay beside points it wasn't made of.
+        assert_eq!(labels(&h), with - 1, "the column of the old fit is gone: {with} -> {}", labels(&h));
     }
 
     /// #6053: after Undo of a second Apply, the undone fit's residuals and RMSE don't stay shown.

@@ -1393,8 +1393,8 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     h.state_mut().workflow.georef = rows("0 0 10 50\n2 0 10.02 50\n0 2 10 49.98\n2 2 10.02 49.98\n");
     h.state_mut().workflow.transform = "Affine".into();
     fit_shown(&mut h, "affine");
-    // The fit's own table is headed Residual too: the column is the second.
-    assert_eq!(residual_labels(&h), before + 2, "the table has the residuals' column: {:?}", h.state().workflow.result);
+    // The pane holds no table of its own errors: the dock's column is the only one.
+    assert_eq!(residual_labels(&h), before + 1, "the table has the residuals' column: {:?}", h.state().workflow.result);
     // Another pane in view ends the pick, so map clicks are the map's again.
     h.get_by_label("Pick on Map").click();
     h.step();
@@ -1635,10 +1635,16 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     // The pane's own fit comes first, as it moves the buttons.
     fit_shown(&mut h, "affine");
-    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
+    // The dock's table says where the map's units are: in its columns when it is wide enough, else that it needs to be.
+    let said = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        ["Residual (map) and Without (map) are in EPSG:3857", "Residuals in the map's units, in EPSG:3857, need a wider table"]
+            .iter()
+            .any(|note| h.query_by_role_and_label(Role::Label, note).is_some())
+    };
+    assert!(said(&h));
     h.state_mut().workflow.result = None;
     fit_shown(&mut h, "affine");
-    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
+    assert!(said(&h));
     h.get_by_label("Apply Control Points").click();
     h.step();
     h.step();
