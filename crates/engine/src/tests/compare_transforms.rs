@@ -50,3 +50,19 @@ fn compare_answers_the_transformations_listed() {
         assert_eq!(crate::cmd::reads::read_ahead(&mut s, "raster.gcpFit", &asked).err(), Some(here), "{wrong}: refused as it starts");
     }
 }
+
+/// #6503: `transforms` and `residuals` belong to the comparison: on a single fit they are refused, not dropped without a word.
+#[test]
+fn a_single_fit_refuses_the_comparisons_parameters() {
+    let mut s = world();
+    let points = json!([[0, 0, 500000.0, 4000000.0], [100, 0, 501000.0, 4000000.0], [0, 100, 500000.0, 3999000.0]]);
+    let mut one = |extra: Value| {
+        let mut p = json!({"points": points});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.run("raster.gcpFit", &p)
+    };
+    assert!(one(json!({"transforms": ["affine"]})).unwrap_err().contains("goes with compare: true"));
+    assert!(one(json!({"residuals": true})).unwrap_err().contains("goes with compare: true"));
+    assert!(one(json!({"transforms": null, "residuals": null})).is_ok(), "null is no value");
+    assert!(one(json!({"compare": true, "transforms": ["affine"]})).is_ok());
+}

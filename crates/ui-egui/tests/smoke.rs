@@ -1424,50 +1424,6 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     assert_eq!(raster(&mut h).preview_ok("test fixture").cloned().unwrap().transform, placed.transform);
 }
 
-/// #4714: Compare All says why a transformation's "Left out" cell is empty, as a single fit does.
-#[test]
-fn compare_all_says_why_a_left_out_cell_is_empty() {
-    let mut h = harness();
-    search_layer_command(&mut h, "raster.georeference");
-    let note = "the leave-one-out error is left out above 250 points";
-    let rmse = json!({"pixels": 0.1, "map": 0.001});
-    h.state_mut().workflow.result = Some(json!({
-        "recommended": "affine",
-        "transforms": [
-            {"transform": "affine", "rmse": rmse, "leaveOneOut": null, "leaveOneOutNote": note},
-            {"transform": "spline", "rmse": rmse, "leaveOneOut": null, "leaveOneOutNote": note},
-        ],
-    }));
-    h.step();
-    h.step();
-    assert_eq!(h.query_all_by_label(note).count(), 1, "the reason is said once under the table");
-}
-
-/// #4714: a transformation that can't be fitted says why inside the pane, not in a table wider than it.
-#[test]
-fn compare_all_keeps_a_long_error_inside_the_pane() {
-    let mut h = harness();
-    search_layer_command(&mut h, "raster.georeference");
-    let error = "a polynomial3 fit needs at least 10 points switched on, and fewer are given here";
-    h.state_mut().workflow.result = Some(json!({
-        "recommended": "affine",
-        "transforms": [
-            {"transform": "affine", "rmse": {"pixels": 0.0337, "map": 0.000354}, "leaveOneOut": {"pixels": 0.129, "map": 0.00141}},
-            {"transform": "projective", "rmse": {"pixels": 1.1e-11, "map": 1.2e-13}, "leaveOneOut": null},
-            {"transform": "polynomial3", "error": error},
-        ],
-    }));
-    h.step();
-    h.step();
-    // The pane's own text wraps at its width: the error stays within it, a few points aside.
-    let pane_right = h.get_by_label_contains("Stretch it over the map view").rect().right();
-    let said = h.query_all_by_label_contains(error).next().expect("the error is said");
-    // The table is no wider than the pane either: its last column is in view.
-    let left_out = h.get_by_label("Left out").rect().right();
-    assert!(left_out <= pane_right + 12.0, "the table runs past the pane: {left_out} > {pane_right}");
-    assert!(said.rect().right() <= pane_right + 12.0, "the error runs past the pane: {} > {pane_right}", said.rect().right());
-}
-
 /// #4714: the Georeference pane sends the chosen transformation, and fits the points by itself (#6267).
 #[test]
 fn georeference_pane_sends_the_chosen_transform_and_fits_the_points() {

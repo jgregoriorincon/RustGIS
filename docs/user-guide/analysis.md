@@ -3283,8 +3283,9 @@ commands described here aren't on the tab or part of the extension, and run whet
   so it recommends none and shows the RMSE only); in the table each point of the fit has its offset
   in the file's pixels along the columns and rows (*dX*, *dY*), the length of it (*Residual*, with a bar as long as the
   furthest point's) and the error of the fit made without it (*Without*); the furthest point is in the warning colour,
-  and a dash is a point the fit can't place (or whose error without it isn't known). As the dock narrows *Without* goes first,
-  then *dX* and *dY*, then the bar. A click on a row selects its row, as a click on its mark does, and a click on a mark
+  and a dash is a point the fit can't place (or whose error without it isn't known). The same errors in the map's units, in the points' system, are two more columns, *Residual (map)* and *Without (map)*,
+  when the dock is at least 810 points wide (below that a note under the table says they need a wider one). As the dock narrows those two
+  go first, then *Without*, then *dX* and *dY*, then the bar. A click on a row selects its row, as a click on its mark does, and a click on a mark
   brings its row into view in the table. The pane asks for nothing while fewer than two points are switched on, a cell isn't a
   number yet or there are more than 1000 rows, and says why. A spline of more than 250 points isn't compared by
   itself: use Apply. Shift and scale only, the choice a new table starts with, fits nothing of its own, but the points are compared
