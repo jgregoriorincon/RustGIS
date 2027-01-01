@@ -474,7 +474,7 @@ impl LayoutView {
 
     pub(crate) fn draw_text(&mut self, page: u64) {
         self.cancel_tool();
-        self.selected = None;
+        self.select(None);
         self.flow = Some(polygon_flow::Draft::new(page));
     }
 

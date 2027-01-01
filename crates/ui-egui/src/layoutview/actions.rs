@@ -49,7 +49,7 @@ pub(super) fn element_actions(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout
     });
 }
 
-/// The six ways `layout.align` lines elements up, with the row each has.
+/// The six ways `layout.align` lines elements up, each with the label of its row.
 const ALIGN: [(&str, &str); 6] = [
     ("left", "Align Left"),
     ("centerH", "Align Center"),
