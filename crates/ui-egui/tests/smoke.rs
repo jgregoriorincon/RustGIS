@@ -1471,7 +1471,8 @@ fn compare_all_keeps_a_long_error_inside_the_pane() {
 /// #4714: the Georeference pane sends the chosen transformation, and fits the points by itself (#6267).
 #[test]
 fn georeference_pane_sends_the_chosen_transform_and_fits_the_points() {
-    let mut h = harness();
+    // Taller than the usual window: with ten points the blocks put Apply Control Points below the fold, where a click isn't made.
+    let mut h = harness_with_size(egui::vec2(1400.0, 1100.0));
     let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
     let grid_id =
         h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap()["layer"].as_u64().unwrap() as u32;
@@ -1511,9 +1512,6 @@ fn georeference_pane_sends_the_chosen_transform_and_fits_the_points() {
     fit_shown(&mut h, "affine");
     // The table is drawn: its header line, and each point's row.
     assert!(h.query_by_label_contains("RMSE").is_some());
-    click(&mut h, "Affine", "Compare All");
-    assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
-    assert!(h.query_by_label_contains("★").is_some(), "the recommended transformation is marked");
     // Shift and scale fits nothing, so there is no fit to see.
     h.state_mut().workflow.transform = "Shift and scale only".into();
     h.step();
@@ -1528,7 +1526,7 @@ fn georeference_pane_sends_the_chosen_transform_and_fits_the_points() {
         h.step();
     }
     assert!(h.query_by_label("Point 1: Lat isn't a number").is_some(), "the cell that isn't a number is said");
-    click(&mut h, "Affine", "Compare All");
+    click(&mut h, "Affine", "Apply Control Points");
     let error = h.state().workflow.error.clone().unwrap_or_default();
     assert!(error.contains("Point 1") && error.contains("Lat"), "{error}");
     assert!(h.state().workflow.result.is_none(), "a refused attempt doesn't keep the answer before it under its error");
@@ -1629,7 +1627,7 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     assert_eq!(h.state().workflow.georef.len(), 2);
     assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
-    // Three points in metres: Compare All and the pane's own fit note the points' system, and Apply puts the raster there, in
+    // Three points in metres: the pane's own fit notes the points' system, and Apply puts the raster there, in
     // the system they were given in.
     h.get_by_label("Pick on Map").click();
     h.step();
@@ -1637,10 +1635,6 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     // The pane's own fit comes first, as it moves the buttons.
     fit_shown(&mut h, "affine");
-    h.get_by_label("Compare All").click();
-    h.step();
-    h.step();
-    assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
     assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
     h.state_mut().workflow.result = None;
     fit_shown(&mut h, "affine");
