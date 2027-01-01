@@ -174,3 +174,18 @@ fn shift_click_picks_a_second_element_on_the_page() {
     click(&mut h, bare, Modifiers::SHIFT, PointerButton::Primary);
     assert_eq!(picked(&h), vec![ids[1], ids[0]]);
 }
+
+/// `ui.layoutSelect` on the element already selected drops the picks beside it; one it refuses
+/// leaves the selection and the picks as they were.
+#[test]
+fn ui_layout_select_drops_the_picks_only_when_it_selects() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(10.0, 0.0, 10.0, 10.0), (50.0, 20.0, 10.0, 10.0)]);
+    let layout = app.session.project.layouts[li].clone();
+    app.layout.selected = Some(ids[0]);
+    app.layout.toggle(ids[1], &layout);
+    assert!(app.run("ui.layoutSelect", json!({"element": 9999})).is_err());
+    assert_eq!(app.layout.picked(&layout), vec![ids[0], ids[1]], "a refused call changes nothing");
+    app.run("ui.layoutSelect", json!({"element": ids[0]})).unwrap();
+    assert_eq!(app.layout.picked(&layout), vec![ids[0]], "selecting the selected element drops the rest");
+}
