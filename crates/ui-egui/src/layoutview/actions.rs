@@ -7,7 +7,8 @@ use serde_json::json;
 
 /// Duplicate and Delete, under the properties: a locked element can be copied (the copy isn't
 /// locked) but not deleted, nor a frame with a locked surround. Then the drawing order: Bring to
-/// Front, Bring Forward, Send Backward, Send to Back.
+/// Front, Bring Forward, Send Backward, Send to Back. Then Align and Distribute, of the picked
+/// elements or of the selected one with the page.
 pub(super) fn element_actions(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li: usize, id: u32) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {

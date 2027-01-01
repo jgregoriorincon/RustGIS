@@ -164,7 +164,7 @@ fn shift_click_picks_a_second_element_on_the_page() {
     click(&mut h, centre(1), Modifiers::SHIFT, PointerButton::Primary);
     assert_eq!(picked(&h), vec![ids[0], ids[1]]);
     click(&mut h, centre(0), Modifiers::NONE, PointerButton::Primary);
-    assert_eq!(picked(&h), vec![ids[0]], "a click without Shift on the selected element leaves it alone");
+    assert_eq!(picked(&h), vec![ids[0]], "a click without Shift on the selected element drops the other pick");
     // A plain click on the second goes back to it alone.
     click(&mut h, centre(1), Modifiers::NONE, PointerButton::Primary);
     assert_eq!(picked(&h), vec![ids[1]]);
