@@ -212,7 +212,16 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
                 && rotate_at(app, layout, page, s, pos).is_none()
         })
     {
-        app.layout.selected = layout.hit(p.0, p.1);
+        let hit = layout.hit(p.0, p.1);
+        // Shift+click picks an element with the others (Align and Distribute act on them) or lets it go;
+        // on empty page it leaves the picks alone.
+        if ui.input(|i| i.modifiers.shift) {
+            if let Some(id) = hit {
+                app.layout.toggle(id, layout);
+            }
+        } else {
+            app.layout.selected = hit;
+        }
         // A click on the element already selected brings back the pane closed over it (in the
         // layout's window the pane is always there).
         if !super::window::detached(app) && app.layout.selected.is_some_and(|id| app.layout.formatted == Some((layout.instance_id(), id))) {
@@ -232,7 +241,8 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
         })
     {
         let hit = layout.hit(p.0, p.1);
-        if hit != app.layout.selected {
+        // On one of several picked, the menu is for all of them: the selection stays.
+        if hit != app.layout.selected && !hit.is_some_and(|id| app.layout.picked(layout).contains(&id)) {
             app.layout.selected = hit;
         }
     }
