@@ -7214,7 +7214,7 @@ mod tests {
         h.run();
         assert_eq!(h.query_all_by_label("0.50").count(), 4, "the errors of the points Apply was asked with are in the table");
         // A point edited in its cell, as a user does: what Apply said of the old points goes.
-        let cell = h.query_all_by_role(Role::TextInput).next().expect("a cell");
+        let cell = h.query_all_by_role_and_label(Role::TextInput, "Column").next().expect("a Column cell");
         cell.focus();
         cell.type_text("9");
         h.run();
@@ -7305,7 +7305,7 @@ mod tests {
         app.workflow.georef_asked_with = "Affine".into();
         h.run();
         assert_eq!(georef_marks(h.state()).iter().filter(|m| m.fitted.is_some()).count(), 4, "the map has a line for each point");
-        let cell = h.query_all_by_role(Role::TextInput).next().expect("a cell");
+        let cell = h.query_all_by_role_and_label(Role::TextInput, "Column").next().expect("a Column cell");
         cell.focus();
         cell.type_text("9");
         h.run();
