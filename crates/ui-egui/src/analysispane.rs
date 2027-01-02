@@ -1145,8 +1145,23 @@ fn is_fit_answer(r: &Value) -> bool {
 
 /// The residuals of the automatic fit, while it was made of the inputs the pane holds now.
 fn georef_residuals(app: &RustGisApp) -> Option<&Vec<Value>> {
-    let auto = app.workflow.georef_auto.as_ref().filter(|a| a.holds(app) && georef_entry_error(app).is_none())?;
-    auto.answer.as_ref()?.as_ref().ok()?["residuals"].as_array()
+    let auto = app
+        .workflow
+        .georef_auto
+        .as_ref()
+        .filter(|a| a.holds(app) && georef_entry_error(app).is_none())
+        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
+    // Without those (a spline past the bound, a stopped fit) the errors of Apply's answer, while it is of these points: the map's
+    // lines and the dock's table read the same.
+    auto.or_else(|| app.workflow.result.as_ref().filter(|r| georef_applied_to_these(app) && is_fit_answer(r))?["residuals"].as_array())
+}
+
+/// Whether the points, the layer and the system are those Apply was asked with, and the transformation the one it was asked with.
+fn georef_applied_to_these(app: &RustGisApp) -> bool {
+    let w = &app.workflow;
+    georef_entry_error(app).is_none()
+        && w.georef_asked_with == w.transform
+        && w.georef_asked.as_ref().is_some_and(|a| a.held_by(&w.layer, &w.georef, georef_entry_crs(app)))
 }
 
 /// What a transformation the points can't take yet needs, as the pane says it.
@@ -1194,7 +1209,13 @@ fn georef_fit_params(app: &RustGisApp) -> Result<Option<Value>, String> {
     let kinds = georef_feasible(rows);
     if kinds.is_empty() {
         // Shift and scale only fits nothing, so it has nothing to say of too few points; another says what it needs.
-        let Some(kind) = georef_transform(choice, on).and_then(Kind::parse) else { return Ok(None) };
+        let Some(kind) = georef_transform(choice, on).and_then(Kind::parse) else {
+            // Nothing to say of the points, but a table past the limit is said for this choice too, as for the others.
+            return match feasible(Kind::Similarity, on, rows.len()) {
+                Err(need @ rustgis_engine::analysis::georef::Need::TooMany(_)) => Err(georef_need(need)),
+                _ => Ok(None),
+            };
+        };
         return Err(feasible(kind, on, rows.len()).err().map_or_else(String::new, georef_need));
     }
     let ids: Vec<&str> = kinds.iter().map(|k| k.id()).collect();
@@ -1236,7 +1257,18 @@ fn georef_choice_notes(app: &RustGisApp) -> Vec<(String, Option<String>)> {
                         let star = if held.is_some_and(|c| c["recommended"].as_str() == Some(*id)) { " ★" } else { "" };
                         match row["rmse"]["pixels"].as_f64() {
                             Some(px) => {
-                                (crate::i18n::fmt("{name}: {px} px", &[("name", &name), ("px", &georef_px(px, false))]) + star, None)
+                                let (name, px) = (&name, georef_px(px, false));
+                                // The error the star is chosen by next to the one at the points: more bending always lowers the
+                                // second, so it alone would rank an exact fit first.
+                                let text = match (row["leaveOneOut"]["pixels"].as_f64(), row["leaveOneOutNote"].is_string()) {
+                                    (Some(out), _) => crate::i18n::fmt(
+                                        "{name}: {px} px, {out} px left out",
+                                        &[("name", name), ("px", &px), ("out", &georef_px(out, false))],
+                                    ),
+                                    (None, true) => crate::i18n::fmt("{name}: {px} px, no left-out error", &[("name", name), ("px", &px)]),
+                                    (None, false) => crate::i18n::fmt("{name}: {px} px", &[("name", name), ("px", &px)]),
+                                };
+                                (text + star, None)
                             }
                             None => (name, None),
                         }
@@ -2570,9 +2602,7 @@ pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
     let heads = georef_heads(georef_entry_crs(app));
     let crs_now = georef_entry_crs(app);
     let refused = georef_entry_error(app).is_some();
-    let applied_to_these = !refused
-        && app.workflow.georef_asked_with == app.workflow.transform
-        && app.workflow.georef_asked.as_ref().is_some_and(|a| a.held_by(&app.workflow.layer, &app.workflow.georef, crs_now));
+    let applied_to_these = georef_applied_to_these(app);
     let residuals = app
         .workflow
         .georef_auto
@@ -5799,7 +5829,10 @@ fn fit_view(ui: &mut Ui, r: &Value) {
     let small = |s: String| egui::RichText::new(s).small();
     let pair = |v: &Value| crate::i18n::fmt("{px} px / {map}", &[("px", &n(&v["pixels"])), ("map", &n(&v["map"]))]);
     ui.label(small(crate::i18n::fmt("{id}: RMSE {rmse}", &[("id", r["transform"].as_str().unwrap_or("")), ("rmse", &pair(&r["rmse"]))])));
-    // Each point's error is in the dock's table, in pixels and in the map's units: here only the fit's own RMSE.
+    if r["leaveOneOut"].is_object() {
+        ui.label(small(crate::i18n::fmt("Left out: {rmse}", &[("rmse", &pair(&r["leaveOneOut"]))])));
+    }
+    // Each point's error is in the dock's table, in pixels and in the map's units: here only the fit's own RMSEs.
     // Why the error without a point is empty there, as the engine says it.
     if let Some(note) = r["leaveOneOutNote"].as_str() {
         ui.label(small(note.to_string()).weak());
@@ -7179,6 +7212,61 @@ mod tests {
         cell.type_text("9");
         h.run();
         assert_eq!(h.query_all_by_label("0.50").count(), 0, "not once a point changed");
+    }
+
+    /// #6503: a choice's entry gives the error the star is chosen by next to the one at the points, and says when there is none to give
+    /// (an exact fit can't be left a point out); without either (the browser) only the error at the points.
+    #[test]
+    fn a_choice_gives_its_left_out_error_next_to_its_rmse() {
+        let mut app = RustGisApp::with_sample();
+        four_points(&mut app);
+        let row = |id: &str, px: f64, out: Value, note: Value| json!({"transform": id, "rmse": {"pixels": px, "map": 0.0}, "leaveOneOut": out, "leaveOneOutNote": note, "residuals": []});
+        let compare = json!({"recommended": "similarity", "transforms": [
+            row("similarity", 2.0, json!({"pixels": 2.4, "map": 0.0}), Value::Null),
+            row("affine", 1.0, Value::Null, json!("leaving a point out needs at least 4 points switched on")),
+            row("projective", 0.5, Value::Null, Value::Null),
+        ]});
+        held_comparison(&mut app, compare);
+        let notes = georef_choice_notes(&app);
+        let text = |label: &str| notes.iter().zip(GEOREF_CHOICES).find(|(_, (l, _))| *l == label).map(|(n, _)| n.0.clone()).unwrap();
+        assert_eq!(text("Similarity"), "Similarity: 2.00 px, 2.40 px left out ★");
+        assert_eq!(text("Affine"), "Affine: 1.00 px, no left-out error");
+        assert_eq!(text("Projective"), "Projective: 0.50 px");
+    }
+
+    /// #6503: the summary of a fit says its left-out error too, as the selector's star is chosen by it.
+    #[test]
+    fn the_summary_says_the_left_out_error() {
+        use egui_kittest::kittest::Queryable as _;
+        let fit = json!({"transform": "affine", "rmse": {"pixels": 1.0, "map": 0.01}, "leaveOneOut": {"pixels": 2.5, "map": 0.025}, "residuals": []});
+        let h = egui_kittest::Harness::new_ui(|ui| fit_view(ui, &fit));
+        assert!(h.query_by_label_contains("Left out: 2.50 px / 0.0250").is_some());
+    }
+
+    /// #6503: Shift and scale only has nothing to say of the points, but says there are too many rows, as the others do.
+    #[test]
+    fn shift_and_scale_says_a_table_past_the_limit() {
+        let mut app = RustGisApp::with_sample();
+        app.workflow.transform = "Shift and scale only".into();
+        app.workflow.georef = (0..1001).map(|i| (true, [i.to_string(), "1".into(), "10.0".into(), "50.0".into()])).collect();
+        assert_eq!(georef_fit_params(&app).unwrap_err(), "A fit takes at most 1000 points");
+        app.workflow.georef.truncate(1000);
+        assert!(georef_fit_params(&app).is_ok());
+    }
+
+    /// #6503: the map's lines of each point's error read what the dock does: Apply's answer when the automatic fit has none.
+    #[test]
+    fn the_map_reads_an_apply_answers_errors_as_the_dock_does() {
+        let mut app = RustGisApp::with_sample();
+        four_points(&mut app);
+        app.workflow.transform = "Affine".into();
+        app.workflow.result = Some(json!({"transform": "affine", "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]}));
+        assert!(georef_residuals(&app).is_none(), "not of these points until Apply was asked of them");
+        app.workflow.georef_asked = Some(GeorefFitInputs::of(&app));
+        app.workflow.georef_asked_with = "Affine".into();
+        assert_eq!(georef_residuals(&app).map(Vec::len), Some(4));
+        app.workflow.georef[0].1[0] = "99".into();
+        assert!(georef_residuals(&app).is_none(), "not once a point changed");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.

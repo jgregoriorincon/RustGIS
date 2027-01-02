@@ -3281,11 +3281,12 @@ commands described here aren't on the tab or part of the extension, and run whet
   Pick on Map, the points' buttons, the transformation and what the fit says) and **Result** (Apply Control Points and Generate
   Result). The pane compares the transformations the points can take by itself, once the points, their system and the scan have
   stayed as they are for a moment (so typing a cell makes one comparison): the transformation list shows each one's RMSE in
-  pixels, the recommended one starred (the one whose leave-one-out error is close to the best; Automatic picks a similarity under
+  pixels and its leave-one-out error ("no left-out error" where a fit can't be checked, as an exact one, and only the RMSE in the
+  browser), the recommended one starred (the one whose leave-one-out error is close to the best; Automatic picks a similarity under
   three points and an affine otherwise, not the starred one), and a transformation the points can't take yet is disabled and says how
   many points switched on it needs (a similarity 2, affine 3, projective 4, second-order polynomial 6, third-order polynomial 10,
   thin plate spline 3). Choosing another transformation asks for nothing: its row of the comparison is shown. The chosen
-  transformation's RMSE and each point's residual and leave-one-out error are shown (the browser leaves the leave-one-out error out,
+  transformation's RMSE and leave-one-out error, and each point's residual and leave-one-out error are shown (the browser leaves the leave-one-out error out,
   so it recommends none and its table has no left-out errors); in the table each point of the fit has its offset
   in the file's pixels along the columns and rows (*dX*, *dY*), the length of it (*Residual*, with a bar as long as the
   furthest point's) and the error of the fit made without it (*Without*); the furthest point is in the warning colour,
