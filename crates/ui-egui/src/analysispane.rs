@@ -4716,7 +4716,8 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             Some(why) => crate::i18n::fmt("{text} — {why}", &[("text", text), ("why", why)]),
                             None => text.clone(),
                         };
-                        let button = ui.add_enabled(enabled, egui::Button::selectable(app.workflow.transform == *label, shown.as_str()));
+                        let button =
+                            ui.add_enabled(enabled, egui::Button::selectable(app.workflow.transform == *label, shown.as_str()).wrap());
                         if button.clicked() {
                             app.workflow.transform = label.to_string();
                         }
@@ -7106,6 +7107,24 @@ mod tests {
         h.get_by_label_contains("Similarity").click();
         h.run();
         assert_eq!(h.state().workflow.transform, "Similarity");
+    }
+
+    /// #6503: a long error of the engine, written in a choice's list entry, wraps: the list keeps the width of the selector.
+    #[test]
+    fn a_long_error_in_the_selector_stays_inside_its_width() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let mut h = history_dock();
+        let why = "the points can't fix a projective fit: some sit on top of each other or too many fall on a line, so the fit is refused";
+        let mut compare = comparison(&[("similarity", 7.0), ("affine", 2.0)], "affine");
+        compare["transforms"].as_array_mut().unwrap().push(json!({"transform": "projective", "error": why}));
+        held_comparison(h.state_mut(), compare);
+        h.get_by_label("Transformation").click();
+        h.run();
+        let entry = h.query_all_by_label_contains("Projective").next().expect("listed");
+        let shown = entry.accesskit_node().label().unwrap_or_default().to_string();
+        assert!(shown.contains(why), "the error is in the list entry: {shown}");
+        let width = entry.rect().width();
+        assert!(width < 320.0, "the entry is {width} wide: it widened the list");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.
