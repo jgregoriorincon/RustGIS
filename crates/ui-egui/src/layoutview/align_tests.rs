@@ -252,3 +252,23 @@ fn shift_double_click_does_not_zoom_the_selected_map_frame() {
     twice(&mut h, at(ids[0]), Modifiers::SHIFT);
     assert_eq!(shown_frame(&h), before, "Shift+double-click elsewhere does not zoom the selected frame");
 }
+
+/// Undo can remove a picked element and the next `layout.addElement` reuse its id before a frame
+/// runs: the new element is not one the user picked.
+#[test]
+fn an_undone_pick_does_not_attach_to_the_element_that_takes_its_id() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(10.0, 0.0, 10.0, 10.0)]);
+    let add = |app: &mut RustGisApp, x: u32| {
+        app.run("layout.addElement", json!({"kind": "rectangle", "x": x, "y": 20, "w": 10, "h": 10})).unwrap()["element"].as_u64().unwrap()
+            as u32
+    };
+    let second = add(&mut app, 50);
+    app.layout.selected = Some(ids[0]);
+    app.layout.toggle(second, &app.session.project.layouts[li].clone());
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(add(&mut app, 90), second, "the id is reused, as the review describes");
+    let layout = app.session.project.layouts[li].clone();
+    app.layout.keep(&layout);
+    assert_eq!(app.layout.picked(&layout), vec![ids[0]], "the new element is not picked");
+}
