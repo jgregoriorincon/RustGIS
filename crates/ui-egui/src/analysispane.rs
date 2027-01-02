@@ -4734,11 +4734,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
             let transform_before = app.workflow.transform.clone();
             let notes = georef_choice_notes(app);
-            let shown = GEOREF_CHOICES
-                .iter()
-                .position(|(label, _)| *label == app.workflow.transform)
-                .and_then(|i| notes.get(i))
-                .map_or_else(String::new, |(text, _)| text.clone());
+            // The closed box is as narrow as the pane and doesn't wrap: the name only; what each choice gives is in its entry of the
+            // list, and the chosen one's in the summary below.
+            let shown = crate::i18n::shaped(&georef_label(&app.workflow.transform));
             egui::ComboBox::from_id_salt("wf_gt")
                 .selected_text(shown)
                 .width(220.0)
@@ -7267,6 +7265,42 @@ mod tests {
         assert_eq!(georef_residuals(&app).map(Vec::len), Some(4));
         app.workflow.georef[0].1[0] = "99".into();
         assert!(georef_residuals(&app).is_none(), "not once a point changed");
+    }
+
+    /// #6503: the same through a real frame: the summary of the chosen fit gives its left-out error, and the map's residual lines of an
+    /// Apply's answer, which the dock shows, go when a point is edited in its cell.
+    #[test]
+    fn the_pane_gives_the_left_out_error_and_the_map_keeps_the_lines_of_the_points_asked() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let mut h = history_dock();
+        let row = |id: &str, out: f64| {
+            json!({"transform": id, "used": 4, "minimum": 3, "rmse": {"pixels": 1.0, "map": 0.01}, "leaveOneOut": {"pixels": out, "map": 0.025},
+                   "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]})
+        };
+        h.state_mut().workflow.transform = "Affine".into();
+        held_comparison(h.state_mut(), json!({"recommended": "affine", "transforms": [row("similarity", 3.5), row("affine", 2.5)]}));
+        h.run();
+        assert!(h.query_by_label_contains("Left out: 2.50 px").is_some(), "the chosen fit's left-out error is in the pane");
+        // Apply's answer, its errors in the dock and the map's lines while the automatic fit has none.
+        let app = h.state_mut();
+        app.workflow.georef_auto = Some(GeorefAuto {
+            inputs: GeorefFitInputs::of(app),
+            compare: None,
+            for_choice: "Affine".into(),
+            answer: Some(Err("stopped".into())),
+        });
+        app.workflow.result =
+            Some(json!({"transform": "affine", "rmse": {"pixels": 1.0}, "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]}));
+        app.workflow.georef_asked = Some(GeorefFitInputs::of(app));
+        app.workflow.georef_asked_with = "Affine".into();
+        h.run();
+        assert_eq!(georef_marks(h.state()).iter().filter(|m| m.fitted.is_some()).count(), 4, "the map has a line for each point");
+        let cell = h.query_all_by_role(Role::TextInput).next().expect("a cell");
+        cell.focus();
+        cell.type_text("9");
+        h.run();
+        assert_eq!(georef_marks(h.state()).iter().filter(|m| m.fitted.is_some()).count(), 0, "not once a point changed");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.
