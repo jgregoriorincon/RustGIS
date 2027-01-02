@@ -7141,44 +7141,44 @@ mod tests {
     /// stopped fit), while the points and the transformation are those Apply was asked with; not for others.
     #[test]
     fn the_dock_keeps_an_apply_answers_errors_when_the_automatic_fit_has_none() {
+        use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable as _;
-        let shown = |change: bool| {
-            let mut app = RustGisApp::with_sample();
-            let (a, _) = two_rasters(&mut app);
-            app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
-            four_points(&mut app);
-            app.workflow.transform = "Affine".into();
-            app.workflow.georef_auto = Some(GeorefAuto {
-                inputs: GeorefFitInputs::of(&app),
-                compare: None,
-                for_choice: "Affine".into(),
-                answer: Some(Err("stopped".into())),
-            });
-            app.workflow.result =
-                Some(json!({"transform": "affine", "rmse": {"pixels": 1.0}, "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]}));
-            app.workflow.georef_asked = Some(GeorefFitInputs::of(&app));
-            app.workflow.georef_asked_with = "Affine".into();
-            if change {
-                app.workflow.georef[0].1[0] = "99".into();
-            }
-            let mut fonts = false;
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(1100.0, 900.0)).with_max_steps(12).build_ui_state(
-                move |ui, app: &mut RustGisApp| {
-                    if !fonts {
-                        crate::theme::install_fonts(ui.ctx(), &[], None);
-                        fonts = true;
-                        return;
-                    }
-                    workflows(app, ui, &Tokens::light());
-                    crate::table::show(app, ui);
-                },
-                app,
-            );
-            h.run();
-            h.query_all_by_label("0.50").count()
-        };
-        assert_eq!(shown(false), 4, "the errors of the points Apply was asked with are in the table");
-        assert_eq!(shown(true), 0, "not once a point changed");
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        four_points(&mut app);
+        app.workflow.transform = "Affine".into();
+        app.workflow.georef_auto = Some(GeorefAuto {
+            inputs: GeorefFitInputs::of(&app),
+            compare: None,
+            for_choice: "Affine".into(),
+            answer: Some(Err("stopped".into())),
+        });
+        app.workflow.result =
+            Some(json!({"transform": "affine", "rmse": {"pixels": 1.0}, "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]}));
+        app.workflow.georef_asked = Some(GeorefFitInputs::of(&app));
+        app.workflow.georef_asked_with = "Affine".into();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1100.0, 900.0)).with_max_steps(12).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                workflows(app, ui, &Tokens::light());
+                crate::table::show(app, ui);
+            },
+            app,
+        );
+        h.run();
+        assert_eq!(h.query_all_by_label("0.50").count(), 4, "the errors of the points Apply was asked with are in the table");
+        // A point edited in its cell, as a user does: what Apply said of the old points goes.
+        let cell = h.query_all_by_role(Role::TextInput).next().expect("a cell");
+        cell.focus();
+        cell.type_text("9");
+        h.run();
+        assert_eq!(h.query_all_by_label("0.50").count(), 0, "not once a point changed");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.
