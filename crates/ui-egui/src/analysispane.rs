@@ -399,6 +399,10 @@ fn georef_step(app: &mut RustGisApp, redo: bool) -> Result<(), String> {
         w.georef_crs_pref = step.crs_pref;
     }
     if moved {
+        // An Apply's fit is of the transformation it was asked with.
+        if w.transform != step.transform && w.result.as_ref().is_some_and(is_fit_answer) {
+            (w.result, w.georef_answered) = (None, None);
+        }
         w.transform = step.transform.clone();
     }
     w.georef_history.base =
@@ -1339,13 +1343,13 @@ fn georef_rederive(app: &mut RustGisApp) {
     };
     let rows = &app.workflow.georef;
     let Some(auto) = app.workflow.georef_auto.as_mut() else { return };
-    if let Some(compare) = auto.compare.as_ref() {
-        auto.answer = Some(georef_chosen(compare, &id, rows));
-        auto.for_choice = choice;
-    } else if let Some(said) = unasked {
-        auto.answer = Some(said);
-        auto.for_choice = choice;
+    match (auto.compare.as_ref(), unasked) {
+        (Some(compare), _) => auto.answer = Some(georef_chosen(compare, &id, rows)),
+        (None, Some(said)) => auto.answer = Some(said),
+        // Under way or stopped: its answer takes the choice when it lands, and nothing is read again every frame meanwhile.
+        (None, None) => {}
     }
+    auto.for_choice = choice;
 }
 
 /// An automatic fit numbered `request` landed, or never ran: kept unless a newer one was asked since, and shown only while the
@@ -8174,6 +8178,21 @@ mod tests {
         georef_crs_apply(&mut app, CrsChange { to: Crs::LonLat, follow: false, then_transform: Some("Affine".into()) }, Some(rows));
         assert_eq!(app.workflow.transform, "Affine");
         assert!(app.workflow.result.is_none(), "no RMSE of a similarity fit under Affine");
+    }
+
+    /// #6503: Undo and Redo that bring another transformation back drop an Apply's fit answer, as choosing one in the list does.
+    #[test]
+    fn undo_bringing_another_transformation_drops_an_apply_answer() {
+        let mut app = settled_app();
+        let rows = app.workflow.georef.clone();
+        app.workflow.transform = "Similarity".into();
+        georef_record(&mut app.workflow);
+        georef_crs_apply(&mut app, CrsChange { to: Crs::LonLat, follow: false, then_transform: Some("Affine".into()) }, Some(rows));
+        georef_record(&mut app.workflow);
+        app.workflow.result = Some(json!({"transform": "affine", "residuals": [null]}));
+        georef_step_back(&mut app, false);
+        assert_eq!(app.workflow.transform, "Similarity");
+        assert!(app.workflow.result.is_none(), "no RMSE of an affine fit under Similarity");
     }
 
     /// #6411: a transformation chosen after a load stays through Undo and through Redo of it.
