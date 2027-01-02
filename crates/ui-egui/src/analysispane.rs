@@ -1208,7 +1208,7 @@ fn georef_fit_params(app: &RustGisApp) -> Result<Option<Value>, String> {
 
 /// What the transformation selector shows of each choice (in the order of [`GEOREF_CHOICES`]): its text, with its RMSE in pixels and a
 /// star when it is the recommended one, and why it can't be chosen when the points can't take it (#6503). With no points yet any can be
-/// chosen, and while the comparison is not in none shows its RMSE.
+/// chosen, and until the comparison lands none shows its RMSE.
 fn georef_choice_notes(app: &RustGisApp) -> Vec<(String, Option<String>)> {
     use rustgis_engine::analysis::georef::{Kind, Need, feasible};
     let rows = &app.workflow.georef;
