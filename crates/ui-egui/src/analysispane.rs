@@ -7076,13 +7076,13 @@ mod tests {
         let said = |app: &RustGisApp| app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()).and_then(Result::err);
         autofit_at(&mut app, 10.0);
         autofit_at(&mut app, 10.5);
-        assert!(said(&app).is_some_and(|w| w.contains('3')), "{:?}", said(&app));
+        assert_eq!(said(&app).as_deref(), Some("Switch on 3 points to see the fit"));
         app.workflow.transform = "Polynomial 3".into();
         autofit_at(&mut app, 10.6);
-        assert!(said(&app).is_some_and(|w| w.contains("10")), "{:?}", said(&app));
+        assert_eq!(said(&app).as_deref(), Some("Switch on 10 points to see the fit"));
         app.workflow.transform = "Affine".into();
         autofit_at(&mut app, 10.8);
-        assert!(said(&app).is_some_and(|w| w.contains('3')), "{:?}", said(&app));
+        assert_eq!(said(&app).as_deref(), Some("Switch on 3 points to see the fit"));
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.
@@ -7142,7 +7142,10 @@ mod tests {
         // One the comparison doesn't hold (too few points for it) says what it needs, and Shift and scale says nothing.
         app.workflow.transform = "Polynomial 3".into();
         autofit_at(&mut app, 10.2);
-        assert!(app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()).is_some_and(|a| a.is_err_and(|why| why.contains("10"))));
+        assert_eq!(
+            app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()),
+            Some(Err("Switch on 10 points to see the fit".to_string()))
+        );
     }
 
     /// #6503: the comparison is of the points: editing one drops it (the selector shows no error of the old points beside the new).
