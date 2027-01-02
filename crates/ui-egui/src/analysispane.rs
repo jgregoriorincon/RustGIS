@@ -5791,17 +5791,7 @@ fn result_view(ui: &mut Ui, r: &Value, t: &Tokens) {
 
 /// What `raster.gcpFit` answered: one transform's RMSE, and why a left-out error is empty when it is. Each point's error is in the dock.
 fn fit_view(ui: &mut Ui, r: &Value) {
-    // Three significant digits: a residual in degrees is far below 0.01; a smaller one (an exact fit's) in
-    // powers of ten, not a row of zeros.
-    let n = |v: &Value| {
-        v.as_f64().map_or(String::new(), |x| {
-            if x != 0.0 && x.abs() < 1e-4 {
-                return format!("{x:.1e}");
-            }
-            let decimals = if x == 0.0 { 0 } else { (2 - x.abs().log10().floor() as i32).clamp(0, 12) as usize };
-            format!("{x:.decimals$}")
-        })
-    };
+    let n = |v: &Value| v.as_f64().map_or(String::new(), georef_map_units);
     let small = |s: String| egui::RichText::new(s).small();
     let pair = |v: &Value| crate::i18n::fmt("{px} px / {map}", &[("px", &n(&v["pixels"])), ("map", &n(&v["map"]))]);
     ui.label(small(crate::i18n::fmt("{id}: RMSE {rmse}", &[("id", r["transform"].as_str().unwrap_or("")), ("rmse", &pair(&r["rmse"]))])));
@@ -7721,6 +7711,7 @@ mod tests {
         assert_eq!(georef_map_units(12_345.6), "12346");
         assert_eq!(georef_map_units(0.0), "0");
         assert_eq!(georef_map_units(1.5e-7), "1.5e-7");
+        assert_eq!(georef_map_units(1e10), "1.0e10", "a big value is not a row of digits, in the pane's RMSE too");
         let point = json!({"pixels": [0.3, -0.4], "map": [0.0003, -0.0004], "leaveOneOut": {"pixels": 0.75, "map": 0.00123}});
         assert_eq!(georef_map_error(&point), Some(0.0005));
         assert_eq!(georef_map_error(&json!({"pixels": [0.3, -0.4], "map": [null, 1.0]})), None);
