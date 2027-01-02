@@ -133,7 +133,7 @@ fn arrange_tip(to: Arrange) -> &'static str {
 /// element can be duplicated but not deleted, and an arrange step it can't take is greyed. Each
 /// row runs the command the pane's button runs, so one Undo takes it back.
 pub(super) fn element_menu(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li: usize, id: u32) {
-    use crate::widgets::{menu_row, shortcut_text};
+    use crate::widgets::{menu_row, shortcut_text, submenu_row};
     let duplicate = shortcut_text(ui.ctx(), app, "layout.duplicateElement");
     if menu_row(ui, "", tl!("Duplicate"), &duplicate, true).on_hover_text(tl!("Copy this element")).clicked() {
         duplicate_element(app, li, id);
@@ -155,7 +155,7 @@ pub(super) fn element_menu(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, l
     // Align and distribute: the picked elements together, or this one with the page.
     ui.separator();
     let n = app.layout.picked(layout).len();
-    crate::widgets::submenu(ui, tl!("Align"), |ui| {
+    submenu_row(ui, "", tl!("Align"), |ui| {
         for (to, label) in ALIGN {
             if menu_row(ui, "", tl!(label), "", true).on_hover_text(align_tip(n)).clicked() {
                 align_elements(app, layout, li, to);
@@ -163,7 +163,7 @@ pub(super) fn element_menu(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, l
             }
         }
     });
-    crate::widgets::submenu(ui, tl!("Distribute"), |ui| {
+    submenu_row(ui, "", tl!("Distribute"), |ui| {
         for (axis, label) in DISTRIBUTE {
             let row = menu_row(ui, "", tl!(label), "", n >= 3);
             if row.on_hover_text(tl!(DISTRIBUTE_TIP)).on_disabled_hover_text(tl!(DISTRIBUTE_TIP)).clicked() {

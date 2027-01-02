@@ -6645,16 +6645,15 @@ impl RustGisApp {
         if open_layout(self) != layout_before {
             self.layout.selected = None;
         }
+        if r.is_ok() && matches!(id, "edit.undo" | "edit.redo") {
+            let layout = self.session.active_layout.and_then(|i| self.session.project.layouts.get(i));
+            self.layout.kept_by_undo(layout, self.session.history_moves());
+        }
         // A project this command opened: a layout element's selection and the text typed into its
         // fields stay with the old one.
         layoutview::follow_project(self);
         if r.is_ok() && matches!(id, "edit.undo" | "edit.redo") {
             crate::vertexedit::choose(self, None);
-            // A picked layout element may be gone, and a later one take its id before a frame prunes
-            // the picks: prune them now (the ones still there stay picked, as an undone Align leaves them).
-            if let Some(layout) = self.session.active_layout.and_then(|i| self.session.project.layouts.get(i)) {
-                self.layout.keep(layout);
-            }
             // What is held while history is undone (a shape, a text, a label) is no longer what was
             // grabbed. (An undo run by a relay, a plugin or a script ends it where those run.)
             self.map.cancel_graphic_drags();

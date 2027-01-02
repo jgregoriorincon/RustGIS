@@ -272,3 +272,66 @@ fn an_undone_pick_does_not_attach_to_the_element_that_takes_its_id() {
     app.layout.keep(&layout);
     assert_eq!(app.layout.picked(&layout), vec![ids[0]], "the new element is not picked");
 }
+
+/// The same undo and add inside a script: the new element isn't picked, and the user's own Undo of
+/// an Align keeps the picks.
+#[test]
+fn an_undo_inside_a_script_lets_go_of_the_picks_and_the_users_own_keeps_them() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(10.0, 0.0, 10.0, 10.0), (50.0, 20.0, 10.0, 10.0)]);
+    let layout = app.session.project.layouts[li].clone();
+    app.layout.select(Some(ids[0]));
+    app.layout.toggle(ids[1], &layout);
+    app.run("layout.align", json!({"elements": ids, "to": "left"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.layout.picked(&app.session.project.layouts[li]), ids, "an undone Align leaves them picked");
+    let text = "edit.undo {}\nlayout.addElement {\"kind\": \"rectangle\", \"x\": 90, \"y\": 40, \"w\": 10, \"h\": 10}";
+    app.run("script.run", json!({"script": text})).unwrap();
+    let now = app.session.project.layouts[li].clone();
+    assert_eq!(now.element(ids[1]).map(|e| e.x), Some(90.0), "the new element has the removed one's id");
+    app.layout.keep(&now);
+    assert_eq!(app.layout.picked(&now), vec![ids[0]]);
+}
+
+/// The element menu's Align rows line up the picked elements, as one step to undo.
+#[test]
+fn the_menus_align_rows_act_on_the_picked_elements() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(150.0, 20.0, 30.0, 20.0), (180.0, 100.0, 30.0, 20.0)]);
+    let layout = app.session.project.layouts[li].clone();
+    app.layout.select(Some(ids[0]));
+    app.layout.toggle(ids[1], &layout);
+    let area = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = area.clone();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 760.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            shown.set(ui.available_rect_before_wrap());
+            super::show(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let (page, s) = page_rect(&h.state().layout, area.get(), &layout);
+    let e = layout.element(ids[1]).unwrap();
+    let pos = to_screen(page, s, (e.x + e.w / 2.0, e.y + e.h / 2.0));
+    let depth = h.state().session.undo_depth();
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(5);
+    h.get_by_label("Align").click();
+    h.run_steps(5);
+    h.get_by_label("Align Left").click();
+    h.run_steps(5);
+    assert_eq!(xs(&h, li, &ids), [150.0, 150.0]);
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one undo step");
+}

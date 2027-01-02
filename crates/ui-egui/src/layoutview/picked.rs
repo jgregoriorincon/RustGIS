@@ -22,6 +22,16 @@ impl LayoutView {
         self.also.retain(|&id| layout.element(id).is_some());
     }
 
+    /// After the user's Undo or Redo, before anything else runs: the picks still in the layout stay,
+    /// as an undone Align leaves them. One that is gone is let go now, as the next element added
+    /// takes its id.
+    pub(crate) fn kept_by_undo(&mut self, layout: Option<&Layout>, history_moves: u64) {
+        if let Some(layout) = layout {
+            self.keep(layout);
+            self.also_at = history_moves;
+        }
+    }
+
     /// Selects `id` (or nothing) on its own: a click without Shift, a `ui.layoutSelect`. Even the
     /// element already selected, which leaves the picks beside it.
     pub(crate) fn select(&mut self, id: Option<u32>) {

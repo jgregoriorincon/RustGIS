@@ -239,6 +239,8 @@ pub struct LayoutView {
     also: Vec<u32>,
     also_for: Option<u32>,
     also_in: Option<u64>,
+    /// The session's `history_moves` the picks are good for.
+    also_at: u64,
     /// The selection the Format pane last opened for, by layout and element (ids are per layout):
     /// a new one opens it again, so closing the pane keeps the selection without the pane coming
     /// back by itself.
@@ -340,6 +342,13 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
         app.layout.worker.said_failures.clear();
     }
     app.layout.project = Some(opened);
+    // An undo inside a script or an agent's run, with what it added since: the picks' ids may be
+    // other elements'. The user's own Undo has already said which of them stay (`kept_by_undo`).
+    let moves = app.session.history_moves();
+    if app.layout.also_at != moves {
+        app.layout.also_at = moves;
+        app.layout.forget_picks();
+    }
     // A page view stays with its layout: one removed or renamed leaves none for a new layout
     // given that name, and comes back fitted to the page if that's undone.
     let layouts = &app.session.project.layouts;
