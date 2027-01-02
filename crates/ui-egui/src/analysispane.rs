@@ -1143,17 +1143,35 @@ fn is_fit_answer(r: &Value) -> bool {
     r["residuals"].is_array()
 }
 
-/// The residuals of the automatic fit, while it was made of the inputs the pane holds now.
+/// Where the errors of each point are read from while the pane holds the inputs they were made of: the automatic fit's, or, when
+/// that has none (a spline past the bound, a stopped fit), Apply's answer, while it is of these points. The map's lines and the dock's
+/// table read the same.
+#[derive(Clone, Copy)]
+enum ResidualsFrom {
+    Auto,
+    Apply,
+}
+
+fn georef_residuals_from(app: &RustGisApp) -> Option<ResidualsFrom> {
+    let w = &app.workflow;
+    let auto = w.georef_auto.as_ref().filter(|a| a.holds(app) && georef_entry_error(app).is_none());
+    if auto.and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array()).is_some() {
+        return Some(ResidualsFrom::Auto);
+    }
+    (georef_applied_to_these(app) && w.result.as_ref().is_some_and(is_fit_answer)).then_some(ResidualsFrom::Apply)
+}
+
+/// The errors of each point from `from`, read off the two fields that hold them (so a caller can keep the rest of the pane's state
+/// to itself while it holds them).
+fn residuals_in<'a>(auto: &'a Option<GeorefAuto>, result: &'a Option<Value>, from: Option<ResidualsFrom>) -> Option<&'a Vec<Value>> {
+    match from? {
+        ResidualsFrom::Auto => auto.as_ref()?.answer.as_ref()?.as_ref().ok()?["residuals"].as_array(),
+        ResidualsFrom::Apply => result.as_ref()?["residuals"].as_array(),
+    }
+}
+
 fn georef_residuals(app: &RustGisApp) -> Option<&Vec<Value>> {
-    let auto = app
-        .workflow
-        .georef_auto
-        .as_ref()
-        .filter(|a| a.holds(app) && georef_entry_error(app).is_none())
-        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
-    // Without those (a spline past the bound, a stopped fit) the errors of Apply's answer, while it is of these points: the map's
-    // lines and the dock's table read the same.
-    auto.or_else(|| app.workflow.result.as_ref().filter(|r| georef_applied_to_these(app) && is_fit_answer(r))?["residuals"].as_array())
+    residuals_in(&app.workflow.georef_auto, &app.workflow.result, georef_residuals_from(app))
 }
 
 /// Whether the points, the layer and the system are those Apply was asked with, and the transformation the one it was asked with.
@@ -2600,17 +2618,8 @@ pub(crate) fn georef_dock_left(app: &mut RustGisApp) {
 /// the points' system) stay in the Georeference section, where an empty table is filled.
 pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
     let heads = georef_heads(georef_entry_crs(app));
-    let crs_now = georef_entry_crs(app);
-    let refused = georef_entry_error(app).is_some();
-    let applied_to_these = georef_applied_to_these(app);
-    let residuals = app
-        .workflow
-        .georef_auto
-        .as_ref()
-        .filter(|a| !refused && a.inputs.held_by(&app.workflow.layer, &app.workflow.georef, crs_now))
-        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array())
-        // Without those (a spline past the bound, a stopped fit) the points' errors of the Apply's answer, while it is of these points.
-        .or_else(|| app.workflow.result.as_ref().filter(|r| applied_to_these && is_fit_answer(r))?["residuals"].as_array());
+    let from = georef_residuals_from(app);
+    let residuals = residuals_in(&app.workflow.georef_auto, &app.workflow.result, from);
     let emphasis = georef_emphasis(app);
     // Asked once: a table that keeps scrolling to the row would take the scroll from the user.
     let scroll_to = std::mem::take(&mut app.workflow.georef_scroll_to_selected).then_some(app.workflow.georef_selected).flatten();
