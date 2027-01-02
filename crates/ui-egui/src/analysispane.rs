@@ -1299,11 +1299,12 @@ fn georef_choice_notes(app: &RustGisApp) -> Vec<(String, Option<String>)> {
 }
 
 /// The chosen transformation's fit out of the comparison of the points: its row, or why it has none (empty: nothing to say, as for
-/// Shift and scale only, which fits nothing).
-fn georef_chosen(compare: &Value, choice: &str, rows: &GeorefRows) -> Result<Value, String> {
+/// Shift and scale only, which fits nothing). `asked` is the engine's id of the transformation (empty: Automatic), as `choice_id` gives
+/// it from the selector's label; a label isn't one.
+fn georef_chosen(compare: &Value, asked: &str, rows: &GeorefRows) -> Result<Value, String> {
     use rustgis_engine::analysis::georef::{Kind, feasible};
     let on = rows.iter().filter(|r| r.0).count();
-    let Some(id) = georef_transform(choice, on) else { return Err(String::new()) };
+    let Some(id) = georef_transform(asked, on) else { return Err(String::new()) };
     let kind = Kind::parse(id).ok_or_else(String::new)?;
     feasible(kind, on, rows.len()).map_err(georef_need)?;
     let row = compare["transforms"].as_array().and_then(|all| all.iter().find(|t| t["transform"].as_str() == Some(id)));
@@ -7141,6 +7142,28 @@ mod tests {
         h.get_by_label_contains("Similarity").click();
         h.run();
         assert_eq!(h.state().workflow.transform, "Similarity");
+    }
+
+    /// #6503: an entry of the open selector says, in the widget, the error of its choice at the points and left out, and the star.
+    #[test]
+    fn an_entry_of_the_open_selector_says_its_errors_and_the_star() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let mut h = history_dock();
+        let row = |id: &str, px: f64, out: f64| {
+            json!({"transform": id, "used": 4, "minimum": 3, "rmse": {"pixels": px, "map": 0.0}, "leaveOneOut": {"pixels": out, "map": 0.0},
+                   "residuals": [null, null, null, null]})
+        };
+        held_comparison(
+            h.state_mut(),
+            json!({"recommended": "affine", "transforms": [row("similarity", 7.0, 7.5), row("affine", 2.0, 2.4)]}),
+        );
+        h.get_by_label("Transformation").click();
+        h.run();
+        let label = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
+            h.query_all_by_label_contains(name).next().map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+        };
+        assert_eq!(label(&h, "Affine:").as_deref(), Some("Affine: 2.00 px, 2.40 px left out ★"));
+        assert_eq!(label(&h, "Similarity:").as_deref(), Some("Similarity: 7.00 px, 7.50 px left out"));
     }
 
     /// #6503: a long error of the engine, written in a choice's list entry, wraps: the list keeps the width of the selector.
