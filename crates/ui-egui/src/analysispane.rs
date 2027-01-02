@@ -1304,12 +1304,12 @@ fn georef_start_fit(app: &mut RustGisApp) {
 /// The answer of the automatic fit, kept with the row of the transformation chosen: a comparison is kept whole, an error as it is.
 fn georef_auto_landed(app: &mut RustGisApp, answer: Result<Value, String>) {
     let choice = app.workflow.transform.clone();
-    let rows = &app.workflow.georef;
     let Some(auto) = app.workflow.georef_auto.as_mut() else { return };
     auto.for_choice = choice.clone();
     auto.answer = Some(match answer {
         Ok(compare) => {
-            let chosen = georef_chosen(&compare, &choice_id(&choice), rows);
+            // For the points it was asked of: the table may have changed since, and comes back with Undo.
+            let chosen = georef_chosen(&compare, &choice_id(&choice), &auto.inputs.rows);
             auto.compare = Some(compare);
             chosen
         }
@@ -1341,10 +1341,9 @@ fn georef_rederive(app: &mut RustGisApp) {
     } else {
         None
     };
-    let rows = &app.workflow.georef;
     let Some(auto) = app.workflow.georef_auto.as_mut() else { return };
     match (auto.compare.as_ref(), unasked) {
-        (Some(compare), _) => auto.answer = Some(georef_chosen(compare, &id, rows)),
+        (Some(compare), _) => auto.answer = Some(georef_chosen(compare, &id, &auto.inputs.rows)),
         (None, Some(said)) => auto.answer = Some(said),
         // Under way or stopped: its answer takes the choice when it lands, and nothing is read again every frame meanwhile.
         (None, None) => {}
@@ -2571,12 +2570,17 @@ pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
     let heads = georef_heads(georef_entry_crs(app));
     let crs_now = georef_entry_crs(app);
     let refused = georef_entry_error(app).is_some();
+    let applied_to_these = !refused
+        && app.workflow.georef_asked_with == app.workflow.transform
+        && app.workflow.georef_asked.as_ref().is_some_and(|a| a.held_by(&app.workflow.layer, &app.workflow.georef, crs_now));
     let residuals = app
         .workflow
         .georef_auto
         .as_ref()
         .filter(|a| !refused && a.inputs.held_by(&app.workflow.layer, &app.workflow.georef, crs_now))
-        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
+        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array())
+        // Without those (a spline past the bound, a stopped fit) the points' errors of the Apply's answer, while it is of these points.
+        .or_else(|| app.workflow.result.as_ref().filter(|r| applied_to_these && is_fit_answer(r))?["residuals"].as_array());
     let emphasis = georef_emphasis(app);
     // Asked once: a table that keeps scrolling to the row would take the scroll from the user.
     let scroll_to = std::mem::take(&mut app.workflow.georef_scroll_to_selected).then_some(app.workflow.georef_selected).flatten();
@@ -7115,6 +7119,66 @@ mod tests {
         assert!(shown.contains(why), "the error is in the list entry: {shown}");
         let width = entry.rect().width();
         assert!(width < 320.0, "the entry is {width} wide: it widened the list");
+    }
+
+    /// #6503: a comparison lands as an answer for the points it was asked of, not for what the table says by then: Undo can bring
+    /// those points back while the settle is on.
+    #[test]
+    fn a_comparison_is_read_for_the_points_it_was_asked_of() {
+        let mut app = RustGisApp::with_sample();
+        four_points(&mut app);
+        app.workflow.transform = "Automatic".into();
+        app.workflow.georef_auto =
+            Some(GeorefAuto { inputs: GeorefFitInputs::of(&app), compare: None, for_choice: "Automatic".into(), answer: None });
+        app.workflow.georef[0].0 = false;
+        app.workflow.georef[1].0 = false;
+        georef_auto_landed(&mut app, Ok(comparison(&[("similarity", 7.0), ("affine", 2.0)], "affine")));
+        let said = app.workflow.georef_auto.as_ref().and_then(|a| a.answer.clone()).expect("landed").expect("a row");
+        assert_eq!(said["transform"], "affine", "Automatic is affine for the four points it was asked of");
+    }
+
+    /// #6503: the points' errors after an Apply stay in the dock when the automatic fit has none (a spline past the bound, or a
+    /// stopped fit), while the points and the transformation are those Apply was asked with; not for others.
+    #[test]
+    fn the_dock_keeps_an_apply_answers_errors_when_the_automatic_fit_has_none() {
+        use egui_kittest::kittest::Queryable as _;
+        let shown = |change: bool| {
+            let mut app = RustGisApp::with_sample();
+            let (a, _) = two_rasters(&mut app);
+            app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+            four_points(&mut app);
+            app.workflow.transform = "Affine".into();
+            app.workflow.georef_auto = Some(GeorefAuto {
+                inputs: GeorefFitInputs::of(&app),
+                compare: None,
+                for_choice: "Affine".into(),
+                answer: Some(Err("stopped".into())),
+            });
+            app.workflow.result =
+                Some(json!({"transform": "affine", "rmse": {"pixels": 1.0}, "residuals": vec![off_by(0.3, -0.4, Value::Null); 4]}));
+            app.workflow.georef_asked = Some(GeorefFitInputs::of(&app));
+            app.workflow.georef_asked_with = "Affine".into();
+            if change {
+                app.workflow.georef[0].1[0] = "99".into();
+            }
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1100.0, 900.0)).with_max_steps(12).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    workflows(app, ui, &Tokens::light());
+                    crate::table::show(app, ui);
+                },
+                app,
+            );
+            h.run();
+            h.query_all_by_label("0.50").count()
+        };
+        assert_eq!(shown(false), 4, "the errors of the points Apply was asked with are in the table");
+        assert_eq!(shown(true), 0, "not once a point changed");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.
