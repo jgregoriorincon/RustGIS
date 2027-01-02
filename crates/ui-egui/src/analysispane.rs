@@ -4703,7 +4703,8 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let shown = GEOREF_CHOICES
                 .iter()
                 .position(|(label, _)| *label == app.workflow.transform)
-                .map_or_else(String::new, |i| notes[i].0.clone());
+                .and_then(|i| notes.get(i))
+                .map_or_else(String::new, |(text, _)| text.clone());
             egui::ComboBox::from_id_salt("wf_gt")
                 .selected_text(shown)
                 .width(220.0)
