@@ -6973,7 +6973,8 @@ mod tests {
         app.workflow.georef[0].0 = false;
         app.workflow.georef[1].0 = false;
         let why = georef_fit_params(&app).unwrap_err();
-        assert!(why.contains('2') || why.contains('3'), "{why}");
+        // One point on, and Affine chosen (four_points): an affine fit needs three.
+        assert_eq!(why, "Switch on 3 points to see the fit");
         assert!(app.session.notices.iter().all(|n| !n.error), "and no failure was said");
     }
 
