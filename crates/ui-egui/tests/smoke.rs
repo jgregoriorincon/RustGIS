@@ -1591,11 +1591,11 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     // The pane's own fit comes first, as it moves the buttons.
     fit_shown(&mut h, "affine");
-    // The dock's table says where the map's units are: in its columns when it is wide enough, else that it needs to be.
+    // The dock's table says where the map's units are: this window's dock is too narrow for their two columns (the wide dock's
+    // columns have their own test), so it says they need a wider table, in the points' system, and draws none.
     let said = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-        ["Residual (map) and Without (map) are in EPSG:3857", "Residuals in the map's units, in EPSG:3857, need a wider table"]
-            .iter()
-            .any(|note| h.query_by_role_and_label(Role::Label, note).is_some())
+        h.query_by_role_and_label(Role::Label, "Residuals in the map's units, in EPSG:3857, need a wider table").is_some()
+            && h.query_all_by_label("Residual (map)").count() == 0
     };
     assert!(said(&h));
     h.state_mut().workflow.result = None;
