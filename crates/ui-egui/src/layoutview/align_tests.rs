@@ -189,3 +189,66 @@ fn ui_layout_select_drops_the_picks_only_when_it_selects() {
     app.run("ui.layoutSelect", json!({"element": ids[0]})).unwrap();
     assert_eq!(app.layout.picked(&layout), vec![ids[0]], "selecting the selected element drops the rest");
 }
+
+/// Double-clicking a map frame zooms it to the map view, but not with Shift: the two clicks of a
+/// Shift+double-click pick and let go of what is under the pointer, so the selected frame is not it.
+#[test]
+fn shift_double_click_does_not_zoom_the_selected_map_frame() {
+    let mut app = RustGisApp::with_sample();
+    let (li, ids) = blank(&mut app, &[(150.0, 20.0, 40.0, 30.0)]);
+    let frame = app.run("layout.addFrame", json!({"x": 10, "y": 20, "w": 100, "h": 60})).unwrap()["element"].as_u64().unwrap() as u32;
+    // A frame that shows the whole map, and a map view that is not that: a zoom to the view changes it.
+    app.run("layout.frameZoom", json!({"element": frame, "to": "full"})).unwrap();
+    let camera = &mut app.session.map_mut().camera;
+    camera.res /= 8.0;
+    let layout = app.session.project.layouts[li].clone();
+    let area = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = area.clone();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 760.0)).with_step_dt(0.05).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                // The harness spreads a press and its release over frames; the second click must still count.
+                ui.ctx().options_mut(|o| o.input_options.max_double_click_delay = 1.5);
+                fonts = true;
+                return;
+            }
+            shown.set(ui.available_rect_before_wrap());
+            super::show(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let (page, s) = page_rect(&h.state().layout, area.get(), &layout);
+    let at = |id: u32| {
+        let e = layout.element(id).unwrap();
+        to_screen(page, s, (e.x + e.w / 2.0, e.y + e.h / 2.0))
+    };
+    let twice = |h: &mut egui_kittest::Harness<'_, RustGisApp>, pos: Pos2, mods: Modifiers| {
+        h.event_modifiers(Event::PointerMoved(pos), mods);
+        h.step();
+        for _ in 0..2 {
+            h.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: mods }, mods);
+            h.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: mods }, mods);
+            h.step();
+        }
+        h.run_steps(3);
+    };
+    let shown_frame =
+        |h: &egui_kittest::Harness<'_, RustGisApp>| format!("{:?}", h.state().session.project.layouts[li].element(frame).unwrap().kind);
+    let before = shown_frame(&h);
+    // Control: a double-click on the frame does zoom it, so the gesture below is a real one.
+    twice(&mut h, at(frame), Modifiers::NONE);
+    let zoomed = shown_frame(&h);
+    assert_ne!(zoomed, before, "a double-click on a map frame zooms it to the view");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown_frame(&h), before);
+    // Time passes, so the next two clicks are a double-click of their own and not the third of a triple.
+    h.run_steps(60);
+    // The frame selected, Shift+double-click on another element: the frame stays as it was.
+    h.state_mut().layout.selected = Some(frame);
+    twice(&mut h, at(ids[0]), Modifiers::SHIFT);
+    assert_eq!(shown_frame(&h), before, "Shift+double-click elsewhere does not zoom the selected frame");
+}
