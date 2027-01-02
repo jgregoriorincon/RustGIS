@@ -2442,13 +2442,15 @@ fn compare_kinds(p: &Value) -> Result<Vec<Kind>, String> {
 fn fit_request(p: &Value) -> Result<(Vec<Gcp>, Ask, bool), String> {
     let pts = gcps(p)?;
     let leave_one_out = b(p, "leaveOneOut").unwrap_or(true);
-    if !b(p, "compare").unwrap_or(false) {
-        // Said, not dropped: a single fit has no list of transformations and no rows of residuals.
-        if let Some(key) = ["transforms", "residuals"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+    let compare = b(p, "compare").unwrap_or(false);
+    if !compare {
+        // Said, not dropped: a single fit has no list of transformations and no rows of residuals (`residuals: false` asks for none).
+        let asked = |k: &str| p.get(k).is_some_and(|v| !v.is_null()) && !(k == "residuals" && b(p, k) == Some(false));
+        if let Some(key) = ["transforms", "residuals"].into_iter().find(|k| asked(k)) {
             return Err(format!("{key} goes with compare: true"));
         }
     }
-    if b(p, "compare").unwrap_or(false) {
+    if compare {
         let kinds = compare_kinds(p)?;
         return Ok((pts, Ask::Compare { kinds, residuals: b(p, "residuals").unwrap_or(false) }, leave_one_out));
     }

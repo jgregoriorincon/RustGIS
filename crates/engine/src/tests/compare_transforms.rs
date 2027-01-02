@@ -64,5 +64,6 @@ fn a_single_fit_refuses_the_comparisons_parameters() {
     assert!(one(json!({"transforms": ["affine"]})).unwrap_err().contains("goes with compare: true"));
     assert!(one(json!({"residuals": true})).unwrap_err().contains("goes with compare: true"));
     assert!(one(json!({"transforms": null, "residuals": null})).is_ok(), "null is no value");
+    assert!(one(json!({"residuals": false})).is_ok(), "false asks for none");
     assert!(one(json!({"compare": true, "transforms": ["affine"]})).is_ok());
 }

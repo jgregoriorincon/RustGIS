@@ -4711,12 +4711,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 .show_ui(ui, |ui| {
                     for ((label, id), (text, unavailable)) in GEOREF_CHOICES.iter().zip(&notes) {
                         let enabled = unavailable.is_none() || georef_selectable(&app.workflow.georef, id);
-                        let button = ui.add_enabled(enabled, egui::Button::selectable(app.workflow.transform == *label, text.as_str()));
-                        let button = match unavailable {
-                            Some(why) if enabled => button.on_hover_text(why.as_str()),
-                            Some(why) => button.on_disabled_hover_text(why.as_str()),
-                            None => button,
+                        // What a choice can't do, or needs, is said in the list itself, not only when the pointer rests on it.
+                        let shown = match unavailable {
+                            Some(why) => crate::i18n::fmt("{text} — {why}", &[("text", text), ("why", why)]),
+                            None => text.clone(),
                         };
+                        let button = ui.add_enabled(enabled, egui::Button::selectable(app.workflow.transform == *label, shown.as_str()));
                         if button.clicked() {
                             app.workflow.transform = label.to_string();
                         }
@@ -7084,6 +7084,28 @@ mod tests {
         app.workflow.transform = "Affine".into();
         autofit_at(&mut app, 10.8);
         assert_eq!(said(&app).as_deref(), Some("Switch on 3 points to see the fit"));
+    }
+
+    /// #6503: the selector, through a real frame: a choice the points can't take is disabled and says what it needs in the list itself,
+    /// one they can take is chosen by a click.
+    #[test]
+    fn the_selector_says_what_a_disabled_choice_needs_and_takes_a_click_on_the_others() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let mut h = history_dock();
+        h.get_by_label("Transformation").click();
+        h.run();
+        let entry = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
+            let mut found = h.query_all_by_label_contains(name);
+            found.next().map(|n| (n.accesskit_node().label().unwrap_or_default().to_string(), n.accesskit_node().is_disabled()))
+        };
+        let (text, disabled) = entry(&h, "Polynomial 2").expect("listed");
+        assert!(disabled, "six points are needed and four are on");
+        assert!(text.ends_with("Needs 6 points switched on"), "the reason is in the list, not only on hover: {text}");
+        let (_, disabled) = entry(&h, "Similarity").expect("listed");
+        assert!(!disabled);
+        h.get_by_label_contains("Similarity").click();
+        h.run();
+        assert_eq!(h.state().workflow.transform, "Similarity");
     }
 
     /// #6503: a spline past the bound isn't fitted by the pane by itself, but Apply takes it: it stays a choice. Too few points don't.

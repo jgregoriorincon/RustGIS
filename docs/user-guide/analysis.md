@@ -3286,7 +3286,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   many points switched on it needs (a similarity 2, affine 3, projective 4, second-order polynomial 6, third-order polynomial 10,
   thin plate spline 3). Choosing another transformation asks for nothing: its row of the comparison is shown. The chosen
   transformation's RMSE and each point's residual and leave-one-out error are shown (the browser leaves the leave-one-out error out,
-  so it recommends none and shows the RMSE only); in the table each point of the fit has its offset
+  so it recommends none and its table has no left-out errors); in the table each point of the fit has its offset
   in the file's pixels along the columns and rows (*dX*, *dY*), the length of it (*Residual*, with a bar as long as the
   furthest point's) and the error of the fit made without it (*Without*); the furthest point is in the warning colour,
   and a dash is a point the fit can't place (or whose error without it isn't known). The same errors in the map's units, in the points' system, are two more columns, *Residual (map)* and *Without (map)*,
