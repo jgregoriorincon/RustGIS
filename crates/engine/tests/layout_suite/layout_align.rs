@@ -117,7 +117,7 @@ fn distribute_by_centres_takes_the_row_ends_by_centre() {
 }
 
 #[test]
-fn a_turned_element_lines_up_by_the_box_its_turn_takes_up() {
+fn a_turned_element_lines_up_with_another_by_its_turned_box() {
     let mut s = world();
     let id = boxes(&mut s, &[(10.0, 0.0, 20.0, 10.0), (50.0, 40.0, 100.0, 10.0)]);
     s.run("layout.update", &json!({"element": id[1], "rotation": 90.0})).unwrap();
